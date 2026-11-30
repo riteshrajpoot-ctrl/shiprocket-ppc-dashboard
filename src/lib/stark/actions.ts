@@ -10,7 +10,8 @@ export type RecMetricKind = 'google_fo' | 'google_orders' | 'google_low_assets' 
 
 export type RecInput = { page: RecPage; verb: string; title: string; detail: string; impactText: string; targets: string[]; metric: RecMetricKind };
 export type Measure = { spend?: number; results?: number; value?: number };
-export type StoredRec = RecInput & { id: string; business: BusinessKey; weekStart: string; baseline: Measure | null; createdAt: string };
+// revisions = how many times this week's recommendation was updated with new numbers (shown as one item).
+export type StoredRec = RecInput & { id: string; business: BusinessKey; weekStart: string; baseline: Measure | null; createdAt: string; revisions: number };
 // changedOn = the day the change was really made (picked by the person, or taken from Google's change history).
 export type StatusRow = { recId: string; status: RecStatus; note: string; by: string; updatedAt: string; changedOn: string | null };
 export type Impact = {
@@ -36,15 +37,18 @@ export function weekStartOf(ms: number = Date.now()): string {
 }
 export const previousWeek = (w: string) => ymd(toMs(w) - 7 * DAY);
 
-// Stable ID: same business, page, week, action and targets = same recommendation (so a status sticks).
+// One recommendation per kind of action, per page, per week: as the numbers change day to day, the same item is
+// updated instead of a new one being added. Placement checks stay per campaign, since each is a separate job.
 function hash(s: string): string {
   let h1 = 5381, h2 = 52711;
   for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h1 = (h1 * 33) ^ c; h2 = (h2 * 33) ^ c; }
   return (h1 >>> 0).toString(16) + (h2 >>> 0).toString(16);
 }
+export function groupKey(r: RecInput): string {
+  return [r.page, r.verb, r.metric, r.metric === 'google_invalid' ? r.targets.slice().sort().join(',') : ''].join('|');
+}
 export function recId(business: string, weekStart: string, r: RecInput): string {
-  const who = r.targets.length ? r.targets.slice().sort().join(',') : r.title.replace(/[\d,₹~.]+/g, '').toLowerCase();
-  return hash([business, r.page, weekStart, r.verb, r.metric, who].join('|'));
+  return hash([business, weekStart, 'g2', groupKey(r)].join('|'));
 }
 
 function db() {
@@ -64,6 +68,8 @@ async function ensureTables(sql: any) {
   await sql`CREATE TABLE IF NOT EXISTS stark_rec_results (
     rec_id text PRIMARY KEY, measured_at timestamptz NOT NULL DEFAULT now(), impact jsonb NOT NULL)`;
   await sql`ALTER TABLE stark_rec_status ADD COLUMN IF NOT EXISTS changed_on text`;
+  await sql`ALTER TABLE stark_recs ADD COLUMN IF NOT EXISTS grp text`;
+  await sql`ALTER TABLE stark_recs ADD COLUMN IF NOT EXISTS revisions int NOT NULL DEFAULT 0`;
   await sql`CREATE TABLE IF NOT EXISTS stark_rec_dismissed (
     rec_id text NOT NULL, change_key text NOT NULL, by_name text, at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (rec_id, change_key))`;
   ready = true;
@@ -201,24 +207,35 @@ function rowToRec(r: any): StoredRec {
   return {
     id: r.id, business: r.business, page: r.page, weekStart: r.week_start, verb: r.verb, title: r.title, detail: r.detail || '',
     impactText: r.impact_text || '', targets: r.targets || [], metric: r.metric, baseline: r.baseline || null,
-    createdAt: new Date(r.created_at).toISOString(),
+    createdAt: new Date(r.created_at).toISOString(), revisions: Number(r.revisions) || 0,
   };
 }
 
-// Saves this week's recommendations (first sighting keeps its baseline) and returns them with their IDs.
+// Saves this week's recommendations. The first sighting keeps its "before" numbers; later days update the
+// wording and targets of the same item (and count a revision) instead of adding a near-duplicate.
 export async function syncRecs(business: BusinessKey, recs: RecInput[], ctx: MeasureCtx): Promise<StoredRec[]> {
   const sql = db();
   await ensureTables(sql);
   const week = weekStartOf();
   const out: StoredRec[] = [];
+  const seen: Record<string, StoredRec> = {};
   for (const r of recs) {
     const id = recId(business, week, r);
+    if (seen[id]) { out.push(seen[id]); continue; } // two of the same kind on one day share one item
     const baseline = baselineFor(r, ctx);
-    await sql`INSERT INTO stark_recs (id, business, page, week_start, verb, title, detail, impact_text, targets, metric, baseline)
-      VALUES (${id}, ${business}, ${r.page}, ${week}, ${r.verb}, ${r.title}, ${r.detail}, ${r.impactText}, ${JSON.stringify(r.targets)}::jsonb, ${r.metric}, ${baseline ? JSON.stringify(baseline) : null}::jsonb)
-      ON CONFLICT (id) DO NOTHING`;
-    out.push({ ...r, id, business, weekStart: week, baseline, createdAt: new Date().toISOString() });
+    const rows = (await sql`INSERT INTO stark_recs (id, business, page, week_start, verb, title, detail, impact_text, targets, metric, baseline, grp)
+      VALUES (${id}, ${business}, ${r.page}, ${week}, ${r.verb}, ${r.title}, ${r.detail}, ${r.impactText}, ${JSON.stringify(r.targets)}::jsonb, ${r.metric}, ${baseline ? JSON.stringify(baseline) : null}::jsonb, ${groupKey(r)})
+      ON CONFLICT (id) DO UPDATE SET
+        revisions = stark_recs.revisions + (CASE WHEN stark_recs.title <> EXCLUDED.title THEN 1 ELSE 0 END),
+        title = EXCLUDED.title, detail = EXCLUDED.detail, impact_text = EXCLUDED.impact_text, targets = EXCLUDED.targets
+      RETURNING *`) as any[];
+    const stored = rows.length ? rowToRec(rows[0]) : { ...r, id, business, weekStart: week, baseline, createdAt: new Date().toISOString(), revisions: 0 };
+    seen[id] = stored;
+    out.push(stored);
   }
+  // Tidy up: this week's items saved the old way (one per daily variation) that nobody has marked yet.
+  await sql`DELETE FROM stark_recs WHERE business = ${business} AND week_start = ${week} AND grp IS NULL
+    AND id NOT IN (SELECT rec_id FROM stark_rec_status)`;
   return out;
 }
 

@@ -6,6 +6,7 @@ import OffersPanel from '../../../components/offers-panel';
 import RewritePanel from '../../../components/rewrite-panel';
 import RecStatus from '../../../components/rec-status';
 import ChangesLog from '../../../components/changes-log';
+import StaleBanner from '../../../components/stale-banner';
 import { listChanges, type AdChange } from '../../../lib/stark/changes';
 import { getGoogleSnapshot } from '../../../lib/google';
 import { listOffers, usableOffers, type Offer } from '../../../lib/stark/offers';
@@ -27,13 +28,14 @@ export default async function AssetRewritesPage({ searchParams }: { searchParams
   let offers: Offer[] = [];
   let saved: Record<string, RewriteResult> = {};
   let groups: ReturnType<typeof listGroups> = [];
+  let receivedAt: string | null = null;
   try { offers = await listOffers(business.key); } catch (e) { notes.push(`Offers: ${(e as Error).message}`); }
   try { saved = await savedRewrites(business.key); } catch (e) { notes.push(`Saved suggestions: ${(e as Error).message}`); }
   let changes: AdChange[] = [];
   try { changes = await listChanges(business.key); } catch (e) { notes.push(`Change log: ${(e as Error).message}`); }
   try {
     const snap = await getGoogleSnapshot(business.key);
-    if (snap) groups = listGroups(snap.tabs); else notes.push('No Google data yet.');
+    if (snap) { groups = listGroups(snap.tabs); receivedAt = snap.receivedAt; } else notes.push('No Google data yet.');
   } catch (e) { notes.push(`Google data: ${(e as Error).message}`); }
 
   // The "Replace Low assets" recommendation from the Google page, so the team can mark it done here.
@@ -66,6 +68,8 @@ export default async function AssetRewritesPage({ searchParams }: { searchParams
           </p>
           {notes.map((n) => <p key={n} className="text-xs text-amber-800">{n}</p>)}
         </header>
+
+        <StaleBanner receivedAt={receivedAt} />
 
         <OffersPanel business={business.key} initial={offers} />
 

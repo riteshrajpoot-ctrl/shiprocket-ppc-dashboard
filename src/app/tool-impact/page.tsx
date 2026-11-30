@@ -2,6 +2,7 @@ import { headers } from 'next/headers';
 import { currentBusiness } from '../../lib/stark/businesses';
 import StarkHeader from '../../components/stark-header';
 import RecStatus from '../../components/rec-status';
+import StaleBanner from '../../components/stale-banner';
 import { loadFatigue, loadGoogle } from '../../lib/stark/context';
 import {
   STATUS_LABEL, getDismissed, getStatuses, impactsFor, listRecs, previousWeek, weekStartOf,
@@ -27,12 +28,13 @@ export default async function ToolImpactPage({ searchParams }: { searchParams: {
   for (let i = 0; i < 4; i++) from = previousWeek(from);
 
   const ctx: MeasureCtx = {};
+  let googleReceived: string | null = null;
   const notes: string[] = [];
   try { ctx.meta = (await loadFatigue(business.key)).ctx; } catch (e) { notes.push(`Meta data unavailable: ${(e as Error).message}`); }
   try {
     const h = headers();
     const g = await loadGoogle(business.key, `${h.get('x-forwarded-proto') || 'https'}://${h.get('host')}`);
-    if (g) ctx.google = g.ctx;
+    if (g) { ctx.google = g.ctx; googleReceived = g.snap.receivedAt; }
   } catch (e) { notes.push(`Google data unavailable: ${(e as Error).message}`); }
 
   let recs: StoredRec[] = [];
@@ -100,6 +102,8 @@ export default async function ToolImpactPage({ searchParams }: { searchParams: {
           <p className="text-sm text-slate-600">{business.name} · recommendations from Creative Fatigue and Google, what the team did, and what changed · last 4 weeks</p>
           {notes.map((n) => <p key={n} className="text-xs text-amber-800">{n}</p>)}
         </header>
+
+        <StaleBanner receivedAt={googleReceived} />
 
         <section className="flex flex-col gap-4">
           <p className="max-w-4xl text-lg leading-relaxed">
@@ -196,7 +200,7 @@ export default async function ToolImpactPage({ searchParams }: { searchParams: {
                   return (
                     <tr key={r.id} className="border-b border-slate-100 align-top last:border-0">
                       <td className="px-4 py-2.5 text-slate-600">{day(r.weekStart)}</td>
-                      <td className="break-words px-4 py-2.5"><p className="text-xs text-slate-500">{PAGE[r.page]} · {r.verb}</p><p className="font-medium">{r.title}</p></td>
+                      <td className="break-words px-4 py-2.5"><p className="text-xs text-slate-500">{PAGE[r.page]} · {r.verb}</p><p className="font-medium">{r.title}</p>{r.revisions > 0 && <p className="text-xs text-slate-500">Updated {r.revisions}× during the week</p>}</td>
                       <td className="px-4 py-2.5"><span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${CHIP[k]}`}>{STATUS_LABEL[k]}</span>{statuses[r.id] && k !== 'not' && <p className="mt-1 text-xs text-slate-500">{statuses[r.id].by}</p>}</td>
                       <td className="px-4 py-2.5 text-xs leading-relaxed text-slate-700">{k === 'skip' ? 'Not measured.' : m && m.due ? m.summary : `Measuring: ready on ${day(m ? m.readyOn : addDays(r.weekStart, 7))}.`}</td>
                       <td className={`px-4 py-2.5 text-right font-semibold tabular-nums ${m && m.due ? (m.good === false ? 'text-red-700' : m.good ? 'text-emerald-700' : '') : 'text-slate-400'}`}>{m && m.due ? m.headline : '—'}</td>

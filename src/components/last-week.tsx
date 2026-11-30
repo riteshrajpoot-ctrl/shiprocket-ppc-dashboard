@@ -43,6 +43,7 @@ export default async function LastWeek({ business, page, ctx }: { business: Busi
           <article key={r.id} className="grid gap-3 rounded-lg border border-slate-200 bg-white p-4 md:grid-cols-[1.4fr_1fr_0.7fr]">
             <div className="flex min-w-0 flex-col gap-1">
               <p className="font-semibold leading-snug">{r.verb}: {r.title}</p>
+              {r.revisions > 0 && <p className="text-xs text-slate-500">Updated {r.revisions} time{r.revisions > 1 ? 's' : ''} during the week; showing the latest version.</p>}
               <span className={`self-start rounded-full px-2 py-0.5 text-xs font-semibold ${CHIP[key]}`}>{STATUS_LABEL[key]}</span>
               <p className="text-xs text-slate-500">{s && key !== 'not' ? `${s.by} · ${s.changedOn ? `changed ${day(s.changedOn)}` : when(s.updatedAt)}${s.note ? ` · “${s.note}”` : ''}` : 'No action recorded'}</p>
             </div>

@@ -10,6 +10,7 @@ import { getDismissed, getStatuses, syncRecs, type StatusRow, type StoredRec } f
 import { detectChanges, type DetectedChange } from '../../lib/stark/detect';
 import RecStatus from '../../components/rec-status';
 import LastWeek from '../../components/last-week';
+import StaleBanner from '../../components/stale-banner';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -130,6 +131,8 @@ export default async function GoogleGapPage({ searchParams }: { searchParams: { 
             <button type="submit" className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium hover:border-slate-500">Refresh data</button>
           </form>
         </header>
+
+        <StaleBanner receivedAt={snap.receivedAt} />
 
         <section className="flex flex-col gap-4">
           <p className="max-w-4xl text-lg leading-relaxed">{ins.headline}</p>
