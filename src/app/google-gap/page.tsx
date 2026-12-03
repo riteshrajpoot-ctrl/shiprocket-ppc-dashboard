@@ -27,6 +27,11 @@ const VERDICT: Record<Verdict, string> = {
   Watch: 'bg-amber-100 text-amber-900',
   Cut: 'bg-red-100 text-red-800',
   Check: 'bg-violet-100 text-violet-800',
+  'Fix ad groups': 'bg-orange-100 text-orange-900',
+};
+const AG_CHIP: Record<string, string> = {
+  Best: 'bg-emerald-100 text-emerald-800', Keep: 'bg-sky-100 text-sky-900',
+  'Pause: duplicate': 'bg-red-100 text-red-800', 'Pause: money leak': 'bg-red-100 text-red-800', 'Remove: barely delivering': 'bg-slate-100 text-slate-700',
 };
 const LEVEL = {
   Critical: { box: 'border-red-300 bg-red-50', chip: 'bg-red-600 text-white' },
@@ -34,6 +39,7 @@ const LEVEL = {
   Watch: { box: 'border-slate-200 bg-white', chip: 'bg-slate-200 text-slate-800' },
 } as const;
 const VERB: Record<string, string> = {
+  'Fix ad groups': 'bg-orange-100 text-orange-900',
   'Shift budget': 'bg-emerald-100 text-emerald-800', Cut: 'bg-red-100 text-red-800', Decide: 'bg-violet-100 text-violet-800',
   Refresh: 'bg-orange-100 text-orange-900', Fix: 'bg-amber-100 text-amber-900',
 };
@@ -202,7 +208,7 @@ export default async function GoogleGapPage({ searchParams }: { searchParams: { 
             </nav>
           </div>
           <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
-            <table className="w-full min-w-[1150px] table-fixed text-sm">
+            <table className="w-full min-w-[1300px] table-fixed text-sm">
               <thead className="text-left text-xs text-slate-500">
                 <tr className="border-b border-slate-200">
                   <th className="w-[17rem] px-4 py-2.5 font-medium">Campaign</th>
@@ -213,6 +219,7 @@ export default async function GoogleGapPage({ searchParams }: { searchParams: { 
                   <th className="w-[8rem] px-4 py-2.5 text-right font-medium">All orders</th>
                   <th className="w-[6rem] px-4 py-2.5 text-right font-medium">Installs</th>
                   <th className="w-[8rem] px-4 py-2.5 font-medium">Budget</th>
+                  <th className="w-[10rem] px-4 py-2.5 font-medium">Ad group check</th>
                 </tr>
               </thead>
               <tbody>
@@ -247,6 +254,9 @@ export default async function GoogleGapPage({ searchParams }: { searchParams: { 
                       {c.installsBranch !== null && <p className="text-xs text-slate-500">Branch: {num(c.installsBranch)}</p>}
                     </td>
                     <td className={`px-4 py-2.5 text-xs ${c.budgetLimited ? 'text-amber-800' : 'text-slate-600'}`}>{c.budget}</td>
+                    <td className={`px-4 py-2.5 text-xs ${c.adGroupIssues ? 'font-semibold text-amber-800' : 'text-emerald-700'}`}>
+                      {c.adGroupCheck ? <a href="#adgroups" className="underline underline-offset-2">{c.adGroupCheck}</a> : <span className="text-slate-400">—</span>}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -256,6 +266,65 @@ export default async function GoogleGapPage({ searchParams }: { searchParams: { 
             Install campaigns are compared on cost per first order ({T.firstOrderSource} count) with their median{ins.medianCost !== null ? ` (${inr(ins.medianCost)})` : ''}: Scale at {RULES.scaleRatio}× or less, Watch at {RULES.watchRatio}×, Cut at {RULES.cutRatio}×. Engagement campaigns are judged on the goal they bid for.
             {ins.unmatchedBranch.length > 0 && ` ${ins.unmatchedBranch.length} Branch campaign name(s) didn’t match a Google campaign.`}
           </p>
+        </section>
+
+        <section id="adgroups" className="flex flex-col gap-3">
+          <div>
+            <h2 className="text-lg font-semibold">Ad groups by campaign</h2>
+            <p className="text-sm text-slate-600">
+              Checked before any budget move: duplicate ad groups (sharing most of their ads), money leaks and ad groups too small to learn.
+              App campaigns have one budget per campaign, so pausing a weak ad group sends its budget to the others. First orders here are Google’s count.
+            </p>
+          </div>
+          {Object.keys(ins.adGroups).length === 0 ? (
+            <p className="rounded-lg border border-slate-200 bg-white p-4 text-sm text-slate-600">No ad-group data yet. It arrives with the next run of the updated Google Ads script.</p>
+          ) : ins.campaigns.filter((c) => ins.adGroups[c.name]).map((c) => {
+            const ag = ins.adGroups[c.name];
+            return (
+              <details key={c.name} open={ag.issues > 0} className="rounded-lg border border-slate-200 bg-white">
+                <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 p-3">
+                  <span className="break-all font-semibold">{short(c.name)} <span className="font-normal text-slate-500">· {ag.groups.length} ad groups · {inr(c.spend)}</span></span>
+                  <span className={`text-xs font-semibold ${ag.issues ? 'text-amber-800' : 'text-emerald-700'}`}>{ag.summary}</span>
+                </summary>
+                <div className="flex flex-col gap-2 border-t border-slate-100 p-3">
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[900px] table-fixed text-xs">
+                      <thead className="text-left text-slate-500">
+                        <tr className="border-b border-slate-200">
+                          <th className="w-[14rem] px-2 py-2 font-medium">Ad group</th><th className="w-[8rem] px-2 py-2 text-right font-medium">Share of spend</th>
+                          <th className="w-[6rem] px-2 py-2 text-right font-medium">Spend</th><th className="w-[5rem] px-2 py-2 text-right font-medium">Installs</th>
+                          <th className="w-[5rem] px-2 py-2 text-right font-medium">First orders</th><th className="w-[7rem] px-2 py-2 text-right font-medium">Cost/first order</th>
+                          <th className="px-2 py-2 font-medium">Verdict and why</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {ag.groups.map((g) => (
+                          <tr key={g.name} className="border-b border-slate-100 align-top last:border-0">
+                            <td className="break-all px-2 py-2 font-medium">{g.name}</td>
+                            <td className="px-2 py-2 text-right tabular-nums">
+                              <span className="mr-1.5 inline-block h-1.5 w-12 rounded-full bg-slate-100 align-middle"><span className="block h-1.5 rounded-full bg-orange-500" style={{ width: `${Math.min(100, g.share)}%` }} /></span>{g.share}%
+                            </td>
+                            <td className="px-2 py-2 text-right tabular-nums">{inr(g.spend)}</td>
+                            <td className="px-2 py-2 text-right tabular-nums">{num(g.installs)}</td>
+                            <td className="px-2 py-2 text-right tabular-nums">{num(g.firstOrders)}</td>
+                            <td className={`px-2 py-2 text-right font-semibold tabular-nums ${g.verdict === 'Best' ? 'text-emerald-700' : g.verdict.indexOf('Pause') === 0 ? 'text-red-700' : ''}`}>{g.costPerFirstOrder !== null ? inr(g.costPerFirstOrder) : '—'}</td>
+                            <td className="px-2 py-2">
+                              <span className={`inline-block rounded-full px-2 py-0.5 font-semibold ${AG_CHIP[g.verdict]}`}>{g.verdict}</span>
+                              <p className="mt-1 leading-relaxed text-slate-600">{g.why}</p>
+                              {g.sharedItems.length > 0 && <p className="mt-1 text-slate-500">Shared: {g.sharedItems.join(', ')}</p>}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {ag.issues > 0 && ag.costAfter !== null && ag.avgCost !== null && (
+                    <p className="text-xs text-emerald-800"><b>If you apply the fixes:</b> about {inr(ag.freedSpend)} a week moves to this campaign’s other ad groups. Estimated {inr(ag.avgCost)} → about {inr(ag.costAfter)} per first order, roughly +{ag.extraFirstOrders} a week, before touching the campaign budget.</p>
+                  )}
+                </div>
+              </details>
+            );
+          })}
         </section>
 
         <div className="grid gap-6 lg:grid-cols-2">

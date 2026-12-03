@@ -45,7 +45,8 @@ function hash(s: string): string {
   return (h1 >>> 0).toString(16) + (h2 >>> 0).toString(16);
 }
 export function groupKey(r: RecInput): string {
-  return [r.page, r.verb, r.metric, r.metric === 'google_invalid' ? r.targets.slice().sort().join(',') : ''].join('|');
+  const perTarget = r.metric === 'google_invalid' || r.verb === 'Fix ad groups';
+  return [r.page, r.verb, r.metric, perTarget ? r.targets.slice().sort().join(',') : ''].join('|');
 }
 export function recId(business: string, weekStart: string, r: RecInput): string {
   return hash([business, weekStart, 'g2', groupKey(r)].join('|'));

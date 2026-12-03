@@ -5,7 +5,9 @@ type Row = Record<string, string | number>;
 export type Tabs = Record<string, Row[]>;
 export type BranchCounts = Record<string, { installs: number; orders: number }>; // keyed by normalised campaign name
 
-export type Verdict = 'Scale' | 'Keep' | 'Watch' | 'Cut' | 'Check';
+import { analyseAdGroups, type CampaignAdGroups } from './adgroups';
+
+export type Verdict = 'Scale' | 'Keep' | 'Watch' | 'Cut' | 'Check' | 'Fix ad groups';
 export type CampaignRow = {
   name: string;
   kind: 'install' | 'engage';
@@ -27,11 +29,13 @@ export type CampaignRow = {
   budget: string;
   budgetLimited: boolean;
   invalidRate: number | null;
+  adGroupCheck: string | null; // e.g. "2 issues: 1 duplicate, 1 money leak" or "OK"
+  adGroupIssues: number;
 };
 export type Alarm = { level: 'Critical' | 'Warning' | 'Watch'; title: string; detail: string; action: string };
 // targets = the campaigns an action is about; metric = how its impact is measured a week later.
 export type ActionMetric = 'google_fo' | 'google_orders' | 'google_low_assets' | 'google_invalid';
-export type Action = { verb: 'Shift budget' | 'Cut' | 'Decide' | 'Refresh' | 'Fix'; title: string; detail: string; impact: string; targets: string[]; metric: ActionMetric };
+export type Action = { verb: 'Fix ad groups' | 'Shift budget' | 'Cut' | 'Decide' | 'Refresh' | 'Fix'; title: string; detail: string; impact: string; targets: string[]; metric: ActionMetric };
 export type LowAsset = { kind: 'text' | 'image' | 'video'; field: string; content: string; size: string; where: string; impressions: number; conversions: number };
 
 export type GoogleInsights = {
@@ -62,6 +66,7 @@ export type GoogleInsights = {
     patterns: { text: string; image: string; video: string };
   };
   unmatchedBranch: string[];
+  adGroups: Record<string, CampaignAdGroups>; // per campaign, when the script sends ad-group data
 };
 
 export const RULES = {
@@ -212,6 +217,7 @@ export function buildGoogleInsights(tabs: Tabs, branchThis: BranchCounts | null,
       ratio: null,
       budget, budgetLimited: budget !== 'Not limited',
       invalidRate: iv && iv.clicks + iv.invalid >= R.invalidClickMinClicks ? Math.round((iv.invalid / (iv.clicks + iv.invalid)) * 1000) / 10 : null,
+      adGroupCheck: null, adGroupIssues: 0,
     };
   });
 
@@ -240,7 +246,19 @@ export function buildGoogleInsights(tabs: Tabs, branchThis: BranchCounts | null,
     else if (r.ratio <= R.scaleRatio) { r.verdict = 'Scale'; r.why = `${inr(r.costPerFirstOrder)} per first order: ${r.ratio}× the median${trend}.`; }
     else { r.verdict = 'Keep'; r.why = `${inr(r.costPerFirstOrder)} per first order: ${r.ratio}× the median${trend}.`; }
   });
-  const order: Verdict[] = ['Cut', 'Watch', 'Scale', 'Keep', 'Check'];
+  // Ad-group check: a costly campaign with duplicate or wasteful ad groups gets "Fix ad groups" first, not a budget cut.
+  const adGroups = analyseAdGroups(tabs, wStart, end);
+  rows.forEach((r) => {
+    const ag = adGroups[r.name];
+    if (!ag) return;
+    r.adGroupCheck = ag.summary;
+    r.adGroupIssues = ag.issues;
+    if (ag.issues && r.kind === 'install' && r.verdict !== 'Scale') {
+      r.verdict = 'Fix ad groups';
+      r.why = `${ag.summary}. Fix these before changing its budget. ${r.why}`;
+    }
+  });
+  const order: Verdict[] = ['Cut', 'Fix ad groups', 'Watch', 'Scale', 'Keep', 'Check'];
   rows.sort((x, y) => (x.kind === y.kind ? 0 : x.kind === 'install' ? -1 : 1) || order.indexOf(x.verdict) - order.indexOf(y.verdict) || y.spend - x.spend);
 
   // Totals.
@@ -418,8 +436,23 @@ export function buildGoogleInsights(tabs: Tabs, branchThis: BranchCounts | null,
 
   // ---------- Actions ----------
   const actions: Action[] = [];
-  const costly = rows.filter((r) => r.kind === 'install' && (r.verdict === 'Watch' || r.verdict === 'Cut') && r.costPerFirstOrder !== null);
-  const scale = rows.filter((r) => r.verdict === 'Scale' && r.costPerFirstOrder !== null);
+  // 1) Fix ad groups first (biggest campaigns first). 2) Budget moves only between campaigns whose ad groups pass the check.
+  rows.filter((r) => r.adGroupIssues > 0 && r.spend >= R.minSpendToJudge).sort((a, b) => b.spend - a.spend).slice(0, 3).forEach((r) => {
+    const ag = adGroups[r.name];
+    const fixes = ag.groups.filter((g) => g.verdict.indexOf('Pause') === 0 || g.verdict.indexOf('Remove') === 0);
+    const verbs = fixes.map((g) => `${g.verdict.indexOf('Remove') === 0 ? 'remove' : 'pause'} ${g.name} (${g.verdict.replace(/^(Pause|Remove): /, '')})`);
+    actions.push({
+      verb: 'Fix ad groups',
+      title: `${short(r.name)}: ${andList(verbs)}`,
+      detail: fixes.map((g) => `${g.name}: ${g.why}`).join(' ') + ' Re-check the campaign next week before cutting its budget.',
+      impact: ag.costAfter !== null && ag.avgCost !== null
+        ? `Estimated ${inr(ag.avgCost)} → about ${inr(ag.costAfter)} per first order (Google count), roughly +${ag.extraFirstOrders} a week, with the same budget`
+        : `Frees about ${inr(ag.freedSpend)} a week for the campaign’s better ad groups`,
+      targets: [r.name], metric: 'google_fo',
+    });
+  });
+  const costly = rows.filter((r) => r.kind === 'install' && (r.verdict === 'Watch' || r.verdict === 'Cut') && r.costPerFirstOrder !== null && !r.adGroupIssues);
+  const scale = rows.filter((r) => r.verdict === 'Scale' && r.costPerFirstOrder !== null && !r.adGroupIssues);
   if (costly.length && scale.length) {
     const move = Math.round(costly.reduce((t, r) => t + r.spend, 0) * R.shiftShare / 100) * 100;
     const scaleCost = median(scale.map((r) => r.costPerFirstOrder as number)) as number;
@@ -443,7 +476,7 @@ export function buildGoogleInsights(tabs: Tabs, branchThis: BranchCounts | null,
   const headline = `Last 7 days: ${inr(spend)} spend${spendChg !== null ? ` (${spendChg > 0 ? '+' : ''}${spendChg}%)` : ''}, ${foFinal} first orders at ${totals.costPerFirstOrder !== null ? inr(totals.costPerFirstOrder) : '—'} each${cpfoChg !== null ? ` (${cpfoChg > 0 ? '+' : ''}${cpfoChg}% vs the week before)` : ''}, ${installsT.toLocaleString('en-IN')} installs.`;
 
   return {
-    weekStart: wStart, weekEnd: end, totals, headline, campaigns: rows, medianCost: med === null ? null : Math.round(med),
+    weekStart: wStart, weekEnd: end, totals, headline, campaigns: rows, medianCost: med === null ? null : Math.round(med), adGroups,
     alarms, actions, networks,
     locations: { allClear: outsideShare < R.outsideNcrAlarm, outsideShare: Math.round(outsideShare * 1000) / 10, presenceOrInterest: poi, cities: Object.keys(city).sort((a, b) => city[b].s - city[a].s).slice(0, 8).map((k) => ({ name: k, spend: Math.round(city[k].s), ncr: city[k].ncr })) },
     assets: { counts, lowTotal, lowByKind, low, flags, patterns },
