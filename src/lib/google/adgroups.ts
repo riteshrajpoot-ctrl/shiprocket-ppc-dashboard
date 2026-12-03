@@ -156,13 +156,16 @@ export function analyseAdGroups(tabs: Tabs, weekStart: string, weekEnd: string):
     if (small) kinds.push(`${small} barely delivering`);
     const order: AdGroupVerdict[] = ['Pause: duplicate', 'Pause: money leak', 'Remove: barely delivering', 'Best', 'Keep'];
     rows.sort((a, b) => order.indexOf(a.verdict) - order.indexOf(b.verdict) || b.spend - a.spend);
-    const actionable = issues > 0 && extra > 0;
+    // Worth acting on: at least +3 first orders a week, or a campaign at least 5% cheaper per first order.
+    const costAfterEst = fo + extra > 0 && extra > 0 ? spend / (fo + extra) : null;
+    const cheaper = avg !== null && costAfterEst !== null ? (avg - costAfterEst) / avg : 0;
+    const actionable = issues > 0 && extra > 0 && (extra >= 3 || cheaper >= 0.05);
     // Not worth acting on: show the flags as notes, not as Pause/Remove instructions.
-    if (!actionable) flagged.forEach((r) => { r.verdict = 'Keep'; r.why = `Minor: ${r.why} Fixing this alone wouldn’t add first orders.`; });
+    if (!actionable) flagged.forEach((r) => { r.verdict = 'Keep'; r.why = `Minor: ${r.why} Worth tidying up, but it won’t move results much.`; });
     rows.forEach((r) => { delete (r as any)._keptTwin; });
     out[campaign] = {
       campaign, avgCost: avg === null ? null : Math.round(avg), groups: rows, issues: actionable ? issues : 0, actionable,
-      summary: !issues ? 'OK' : actionable ? `${issues} issue${issues > 1 ? 's' : ''}: ${kinds.join(', ')}` : `Minor (${kinds.join(', ')}): fixing wouldn’t add first orders`,
+      summary: !issues ? 'OK' : actionable ? `${issues} issue${issues > 1 ? 's' : ''}: ${kinds.join(', ')}` : `OK · minor tidy-up (${kinds.join(', ')})`,
       freedSpend: Math.round(freed), extraFirstOrders: extra,
       costAfter: fo + extra > 0 && extra > 0 ? Math.round(spend / (fo + extra)) : null,
     };

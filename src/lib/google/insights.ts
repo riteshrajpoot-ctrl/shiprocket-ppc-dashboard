@@ -437,7 +437,9 @@ export function buildGoogleInsights(tabs: Tabs, branchThis: BranchCounts | null,
   // ---------- Actions ----------
   const actions: Action[] = [];
   // 1) Fix ad groups first (biggest campaigns first). 2) Budget moves only between campaigns whose ad groups pass the check.
-  rows.filter((r) => r.adGroupIssues > 0 && r.spend >= R.minSpendToJudge).sort((a, b) => b.spend - a.spend).slice(0, 3).forEach((r) => {
+  rows.filter((r) => r.adGroupIssues > 0 && r.spend >= R.minSpendToJudge)
+    .sort((a, b) => adGroups[b.name].extraFirstOrders - adGroups[a.name].extraFirstOrders || b.spend - a.spend) // biggest gain first
+    .slice(0, 3).forEach((r) => {
     const ag = adGroups[r.name];
     const fixes = ag.groups.filter((g) => g.verdict.indexOf('Pause') === 0 || g.verdict.indexOf('Remove') === 0);
     const verbs = fixes.map((g) => `${g.verdict.indexOf('Remove') === 0 ? 'remove' : 'pause'} ${g.name} (${g.verdict.replace(/^(Pause|Remove): /, '')})`);
