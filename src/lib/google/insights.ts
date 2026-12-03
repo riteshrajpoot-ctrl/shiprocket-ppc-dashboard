@@ -253,7 +253,7 @@ export function buildGoogleInsights(tabs: Tabs, branchThis: BranchCounts | null,
     if (!ag) return;
     r.adGroupCheck = ag.summary;
     r.adGroupIssues = ag.issues;
-    if (ag.issues && r.kind === 'install' && r.verdict !== 'Scale') {
+    if (ag.actionable && r.kind === 'install' && r.verdict !== 'Scale') {
       r.verdict = 'Fix ad groups';
       r.why = `${ag.summary}. Fix these before changing its budget. ${r.why}`;
     }

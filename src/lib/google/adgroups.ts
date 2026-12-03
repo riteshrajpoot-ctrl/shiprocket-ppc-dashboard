@@ -11,9 +11,10 @@ export type AdGroupRow = {
 export type CampaignAdGroups = {
   campaign: string; avgCost: number | null; groups: AdGroupRow[]; issues: number; summary: string;
   freedSpend: number; extraFirstOrders: number; costAfter: number | null;
+  actionable: boolean; // only true when the fixes are estimated to add first orders
 };
 
-export const ADGROUP_RULES = { duplicateShare: 0.6, minAssetsToCompare: 3, barelyShare: 0.05, leakMultiple: 2, leakMinSpend: 1000, bestRatio: 0.75, bestMinFo: 3 };
+export const ADGROUP_RULES = { duplicateShare: 0.6, minAssetsToCompare: 3, barelyShare: 0.05, leakMultiple: 2, leakMinSpend: 1000, bestRatio: 0.75, bestMinFo: 3, evidenceFo: 3 };
 
 const n = (v: unknown) => Number(v) || 0;
 const day = (v: unknown) => String(v || '').slice(0, 10);
@@ -84,32 +85,49 @@ export function analyseAdGroups(tabs: Tabs, weekStart: string, weekEnd: string):
         const shared = a.filter((id) => !!B[id]);
         const pct = shared.length / Math.min(a.length, b.length);
         if (pct < R.duplicateShare) continue;
-        const loser = costOf(rows[i]) > costOf(rows[j]) || (costOf(rows[i]) === costOf(rows[j]) && rows[i].spend < rows[j].spend) ? rows[i] : rows[j];
-        const winner = loser === rows[i] ? rows[j] : rows[i];
-        if (loser.verdict === 'Pause: duplicate') continue;
+        // Which twin to keep: on cost when both have enough first orders to judge, otherwise the one doing more volume.
+        const enough = rows[i].firstOrders >= R.evidenceFo && rows[j].firstOrders >= R.evidenceFo;
+        const iWins = enough ? costOf(rows[i]) <= costOf(rows[j])
+          : rows[i].firstOrders !== rows[j].firstOrders ? rows[i].firstOrders > rows[j].firstOrders : rows[i].spend >= rows[j].spend;
+        const winner = iWins ? rows[i] : rows[j];
+        const loser = iWins ? rows[j] : rows[i];
+        if (loser.verdict === 'Pause: duplicate' || loser.sharedWith) continue;
         const texts = shared.map((id) => A[id]).filter((x) => x.type === 'TEXT' && x.text).slice(0, 3).map((x) => `“${x.text}”`);
         const imgs = shared.filter((id) => A[id].type === 'IMAGE').length, vids = shared.filter((id) => A[id].type === 'YOUTUBE_VIDEO').length;
         if (imgs) texts.push(`${imgs} image${imgs > 1 ? 's' : ''}`);
         if (vids) texts.push(`${vids} video${vids > 1 ? 's' : ''}`);
-        loser.verdict = 'Pause: duplicate';
         loser.sharedWith = winner.name;
         loser.sharedPct = Math.round(pct * 100);
         loser.sharedItems = texts;
-        loser.why = `Shares ${loser.sharedPct}% of its ads with ${winner.name}, so they bid against each other${loser.costPerFirstOrder !== null && winner.costPerFirstOrder ? ` (${inr(loser.costPerFirstOrder)} vs ${inr(winner.costPerFirstOrder)} per first order)` : ''}. Keep ${winner.name}.`;
+        (winner as any)._keptTwin = true;
+        const costly = loser.firstOrders === 0 || (avg !== null && loser.costPerFirstOrder !== null && loser.costPerFirstOrder >= avg);
+        const prices = loser.costPerFirstOrder !== null && winner.costPerFirstOrder !== null ? ` (${inr(loser.costPerFirstOrder)} vs ${inr(winner.costPerFirstOrder)} per first order)` : '';
+        if (costly) {
+          loser.verdict = 'Pause: duplicate';
+          loser.why = `Shares ${loser.sharedPct}% of its ads with ${winner.name}, so they bid against each other${prices}. Keep ${winner.name}.`;
+        } else {
+          loser.why = `Shares ${loser.sharedPct}% of its ads with ${winner.name}${prices}, but it still performs at or below the campaign average. Don’t pause it now; merge the two when you next refresh the ads.`;
+        }
       }
     }
 
     // 2) Money leaks, 3) too small to learn, 4) the best ad group.
     rows.forEach((r) => {
       if (r.verdict !== 'Keep') return;
+      if (r.sharedWith) return; // efficient duplicate: keeps its "merge later" note
       if (avg !== null && ((r.firstOrders === 0 && r.spend >= avg) || (r.costPerFirstOrder !== null && r.costPerFirstOrder >= R.leakMultiple * avg && r.spend >= R.leakMinSpend))) {
         r.verdict = 'Pause: money leak';
         r.why = r.firstOrders === 0 ? `${inr(r.spend)} in 7 days with no first orders.` : `${inr(r.costPerFirstOrder as number)} per first order: ${Math.round(((r.costPerFirstOrder as number) / avg) * 10) / 10}× the campaign average.`;
         return;
       }
-      if (rows.length > 1 && r.share14 < R.barelyShare * 100) {
+      if (rows.length > 1 && r.share14 < R.barelyShare * 100 && !(r as any)._keptTwin) {
+        const efficient = avg !== null && r.costPerFirstOrder !== null && r.costPerFirstOrder < avg;
+        if (efficient) {
+          r.why = `Small (${r.share14}% of spend over 14 days) but cheaper than the campaign average: Google may be under-serving it. Leave it running.`;
+          return;
+        }
         r.verdict = 'Remove: barely delivering';
-        r.why = `${r.share14}% of the campaign’s spend over 14 days: too small to learn, and it spreads the budget thin.`;
+        r.why = `${r.share14}% of the campaign’s spend over 14 days${r.firstOrders ? ', at or above the campaign’s average cost' : ' with no first orders'}: too small to learn, and it spreads the budget thin.`;
         return;
       }
       if (avg !== null && r.costPerFirstOrder !== null && r.firstOrders >= R.bestMinFo && r.costPerFirstOrder <= R.bestRatio * avg) {
@@ -138,9 +156,13 @@ export function analyseAdGroups(tabs: Tabs, weekStart: string, weekEnd: string):
     if (small) kinds.push(`${small} barely delivering`);
     const order: AdGroupVerdict[] = ['Pause: duplicate', 'Pause: money leak', 'Remove: barely delivering', 'Best', 'Keep'];
     rows.sort((a, b) => order.indexOf(a.verdict) - order.indexOf(b.verdict) || b.spend - a.spend);
+    const actionable = issues > 0 && extra > 0;
+    // Not worth acting on: show the flags as notes, not as Pause/Remove instructions.
+    if (!actionable) flagged.forEach((r) => { r.verdict = 'Keep'; r.why = `Minor: ${r.why} Fixing this alone wouldn’t add first orders.`; });
+    rows.forEach((r) => { delete (r as any)._keptTwin; });
     out[campaign] = {
-      campaign, avgCost: avg === null ? null : Math.round(avg), groups: rows, issues,
-      summary: issues ? `${issues} issue${issues > 1 ? 's' : ''}: ${kinds.join(', ')}` : 'OK',
+      campaign, avgCost: avg === null ? null : Math.round(avg), groups: rows, issues: actionable ? issues : 0, actionable,
+      summary: !issues ? 'OK' : actionable ? `${issues} issue${issues > 1 ? 's' : ''}: ${kinds.join(', ')}` : `Minor (${kinds.join(', ')}): fixing wouldn’t add first orders`,
       freedSpend: Math.round(freed), extraFirstOrders: extra,
       costAfter: fo + extra > 0 && extra > 0 ? Math.round(spend / (fo + extra)) : null,
     };
