@@ -4,6 +4,8 @@ import { redirect } from 'next/navigation';
 import { getIntelligence, ADS_URL, type CachedIntelligence, type Creative } from '../../lib/competitors';
 import { currentBusiness } from '../../lib/stark/businesses';
 import StarkHeader from '../../components/stark-header';
+import UspPanel from '../../components/usp-panel';
+import { getUsps, type UspResult } from '../../lib/competitors/usp';
 
 // "Refresh data" button: drop the cached copy so the page re-reads ads.json now.
 async function refreshData() {
@@ -72,6 +74,8 @@ export default async function CompetitorsPage({ searchParams }: { searchParams: 
   const { totals, competitors, offers, signals } = data;
   const ageHours = (Date.now() - Date.parse(data.generatedAt)) / 3_600_000;
   const stale = ageHours > STALE_AFTER_HOURS;
+  let usps: UspResult | null = null;
+  try { usps = await getUsps(business.key); } catch { /* table not ready yet: the panel offers "Write USPs" */ }
   const rivals = competitors.filter((c) => !c.isSelf);
   const selected = searchParams.c && competitors.some((c) => c.name === searchParams.c) ? searchParams.c : rivals[0]?.name;
   const filter = FILTERS.some((f) => f.key === searchParams.f) ? searchParams.f! : 'all';
@@ -137,6 +141,8 @@ export default async function CompetitorsPage({ searchParams }: { searchParams: 
           ) : null}
         </p>
       </header>
+
+      <UspPanel business={business.key} initial={usps} trackerRun={data.generatedAt} />
 
       {/* Key numbers */}
       <section aria-label="Key numbers" className="grid grid-cols-2 gap-3 lg:grid-cols-4">

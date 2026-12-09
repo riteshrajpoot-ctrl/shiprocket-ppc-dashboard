@@ -7,7 +7,7 @@ export * from './analyze';
 
 export const ADS_URL = process.env.COMPETITOR_ADS_URL ?? 'https://sr-ad-intelligence.vercel.app/ads.json';
 
-async function fetchReport(): Promise<RawReport> {
+export async function fetchReport(): Promise<RawReport> {
   // The raw file is several MB, larger than Next's 2 MB fetch cache, so skip that cache
   // and cache the small processed result below instead.
   const res = await fetch(ADS_URL, { cache: 'no-store' });
