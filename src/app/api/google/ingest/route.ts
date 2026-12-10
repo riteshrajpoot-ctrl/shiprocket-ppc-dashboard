@@ -1,12 +1,14 @@
 import { NextResponse } from 'next/server';
 import { revalidateTag } from 'next/cache';
 import { neon } from '@neondatabase/serverless';
+import { gunzipSync } from 'zlib';
 import { businessByKey } from '../../../../lib/stark/businesses';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
-const KEEP = 30; // snapshots kept per business (about a month of daily runs)
+// Snapshots kept per business. LM sends far more rows (search terms, keywords, ads), so it keeps fewer.
+const KEEP: Record<string, number> = { quick: 30, lm: 10 };
 
 function authorised(req: Request, url: URL) {
   const expected = process.env.STARK_INGEST_KEY;
@@ -31,15 +33,24 @@ export async function POST(req: Request) {
   if (!process.env.DATABASE_URL) return NextResponse.json({ error: 'DATABASE_URL is missing in Vercel' }, { status: 500 });
   const b = businessByKey(url.searchParams.get('b')).key;
 
+  // The LM script sends gzipped JSON (Content-Type application/gzip); Quick sends plain JSON.
   let body: any;
-  try { body = await req.json(); } catch { return NextResponse.json({ error: 'Body is not JSON' }, { status: 400 }); }
+  try {
+    const type = req.headers.get('content-type') || '';
+    if (type.indexOf('gzip') >= 0) {
+      const raw = Buffer.from(await req.arrayBuffer());
+      body = JSON.parse(gunzipSync(raw).toString('utf8'));
+    } else {
+      body = await req.json();
+    }
+  } catch { return NextResponse.json({ error: 'Body is not JSON (or not valid gzip)' }, { status: 400 }); }
   if (!body || typeof body.tabs !== 'object') return NextResponse.json({ error: 'Missing tabs' }, { status: 400 });
 
   const sql = neon(process.env.DATABASE_URL);
   await ensureTable(sql);
   await sql`INSERT INTO stark_google_snapshots (business, generated_at, payload) VALUES (${b}, ${String(body.generated_at || '')}, ${JSON.stringify(body)}::jsonb)`;
   await sql`DELETE FROM stark_google_snapshots WHERE business = ${b} AND id NOT IN (
-    SELECT id FROM stark_google_snapshots WHERE business = ${b} ORDER BY id DESC LIMIT ${KEEP})`;
+    SELECT id FROM stark_google_snapshots WHERE business = ${b} ORDER BY id DESC LIMIT ${KEEP[b] || 10})`;
   revalidateTag('google-gap');
 
   const rows: Record<string, number> = {};
