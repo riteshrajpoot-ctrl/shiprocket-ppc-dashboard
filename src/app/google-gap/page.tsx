@@ -11,6 +11,7 @@ import { detectChanges, type DetectedChange } from '../../lib/stark/detect';
 import RecStatus from '../../components/rec-status';
 import LastWeek from '../../components/last-week';
 import StaleBanner from '../../components/stale-banner';
+import LmGoogleView from './lm-view';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -72,15 +73,10 @@ function Placeholder({ title, children, business, }: { title: string; children: 
   );
 }
 
-export default async function GoogleGapPage({ searchParams }: { searchParams: { b?: string; t?: string; low?: string; all?: string } }) {
+export default async function GoogleGapPage({ searchParams }: { searchParams: { b?: string; t?: string; low?: string; all?: string; s?: string; c?: string; k?: string; g?: string } }) {
   const business = currentBusiness(searchParams.b);
-  if (business.key !== 'quick') {
-    return (
-      <Placeholder business={business} title="Not connected yet for Shiprocket LM">
-        The daily Google Ads script is set up for Shiprocket Quick first. LM ({business.googleCustomerId}) gets the same script once Quick is signed off.
-      </Placeholder>
-    );
-  }
+  // LM has its own Search-focused view (keywords, search terms, copy, auctions).
+  if (business.key === 'lm') return <LmGoogleView business={business} searchParams={searchParams} />;
 
   const h = headers();
   const base = `${h.get('x-forwarded-proto') || 'https'}://${h.get('host')}`;

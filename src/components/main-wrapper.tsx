@@ -23,6 +23,7 @@ export default function MainWrapper({ children }: { children: React.ReactNode })
     <main style={{
       marginLeft: collapsed ? 56 : 220,
       flex: 1,
+      minWidth: 0, // lets wide tables scroll inside the page instead of stretching it
       minHeight: '100vh',
       transition: 'margin-left 0.2s ease',
     }}>
