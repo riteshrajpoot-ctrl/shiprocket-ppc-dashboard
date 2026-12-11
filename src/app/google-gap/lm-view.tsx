@@ -7,9 +7,12 @@ import NegativePicker, { type NegRow } from '../../components/negative-picker';
 import NegativesLog from '../../components/negatives-log';
 import { listNegatives, cleanKeyword, type NegativeChange } from '../../lib/stark/negatives';
 import LmImpactView, { loadLmImpact } from './lm-impact-view';
+import IntentLabeler from '../../components/intent-labeler';
+import { getIntents } from '../../lib/stark/intents';
+import { ruleIntent, type TermIntent } from '../../lib/google/intent-rules';
 import type { Business } from '../../lib/stark/businesses';
 import { getGoogleSnapshot } from '../../lib/google';
-import { analyzeLm, LM_RULES, LM_SIGNUP_ACTION, type LmAnalysis, type SectionKey, type Group, type CampaignVerdict } from '../../lib/google/lm';
+import { analyzeLm, signupsCount, LM_RULES, LM_SIGNUP_ACTION, type LmAnalysis, type SectionKey, type Group, type CampaignVerdict } from '../../lib/google/lm';
 
 // STARK 2.0 · LM Google Search intelligence: one page, seven sections, picked from the left menu.
 
@@ -28,7 +31,8 @@ const SECTIONS: { key: SectionKey; label: string; hint: string }[] = [
 const KW_TABS: { key: string; label: string }[] = [
   { key: 'wasted', label: 'Wasted search terms' },
   { key: 'words', label: 'Costly words' },
-  { key: 'intent', label: 'Irrelevant searches' },
+  { key: 'intent', label: 'Search intent' },
+  { key: 'potential', label: 'Potential keywords' },
   { key: 'winners', label: 'Missed winners (keyword gap)' },
   { key: 'quality', label: 'Not relevant / low Quality Score' },
   { key: 'dupes', label: 'Competing keywords' },
@@ -36,6 +40,7 @@ const KW_TABS: { key: string; label: string }[] = [
 ];
 
 const inr = (v: number) => '₹' + Math.round(v).toLocaleString('en-IN');
+const INTENT_LABEL: Record<string, string> = { seller_shipping: 'Seller shipping', price_comparison: 'Price & comparison', competitor: 'Competitor', brand: 'Brand', personal_parcel: 'Personal parcel', existing_user: 'Existing user', tracking: 'Tracking', not_customer: 'Not a customer' };
 const num = (v: number) => Math.round(v).toLocaleString('en-IN');
 const cps = (v: number | null) => (v === null ? '—' : inr(v));
 const pct = (v: number | null) => (v === null ? '—' : Math.round(v * 100) + '%');
@@ -118,8 +123,17 @@ const loadLm = unstable_cache(async () => {
   if (!snap) return null;
   const info = (snap.tabs.run_info || []).find((r) => String(r.key) === 'signup_action');
   const signupAction = info ? String(info.value) : LM_SIGNUP_ACTION;
-  return { receivedAt: snap.receivedAt, generatedAt: snap.generatedAt, signupAction, a: analyzeLm(snap.tabs, signupAction) };
-}, ['lm-google-analysis-v1'], { revalidate: 3600, tags: ['google-gap'] });
+  let labels: Record<string, TermIntent> = {};
+  let labelNote = '';
+  try { labels = await getIntents('lm'); } catch (e) { labelNote = (e as Error).message; }
+  // How many of the biggest searches (same list the labelling uses) already have an intent.
+  const tab = (snap.tabs.search_terms_90d || []).length ? snap.tabs.search_terms_90d : snap.tabs.search_terms_30d || [];
+  const cost: Record<string, number> = {};
+  tab.forEach((r) => { const t = String(r.search_term || '').trim().toLowerCase(); if (t) cost[t] = (cost[t] || 0) + (Number(r.cost) || 0); });
+  const top = Object.keys(cost).sort((x, y) => cost[y] - cost[x]).slice(0, 1500);
+  const labelStatus = { total: top.length, labelled: top.filter((t) => labels[t] || ruleIntent(t)).length, note: labelNote };
+  return { receivedAt: snap.receivedAt, generatedAt: snap.generatedAt, signupAction, labelStatus, a: analyzeLm(snap.tabs, signupAction, labels) };
+}, ['lm-google-analysis-v2'], { revalidate: 3600, tags: ['google-gap'] });
 
 export default async function LmGoogleView({ business, searchParams }: { business: Business; searchParams: Params }) {
   let data;
@@ -193,7 +207,7 @@ export default async function LmGoogleView({ business, searchParams }: { busines
             {section === 'overview' && <Overview a={a} />}
             {section === 'impact' && impact && <LmImpactView impact={impact.impact} note={impact.note} />}
             {section === 'campaigns' && <Campaigns a={a} params={searchParams} link={link} />}
-            {section === 'keywords' && <Keywords a={a} params={searchParams} link={link} all={all} negs={negs} negNote={negNote} />}
+            {section === 'keywords' && <Keywords a={a} params={searchParams} link={link} all={all} negs={negs} negNote={negNote} labelStatus={data.labelStatus} />}
             {section === 'copy' && <Copy a={a} link={link} all={all} />}
             {section === 'competitors' && <Competitors a={a} />}
             {section === 'budget' && <Budget a={a} />}
@@ -328,7 +342,7 @@ function Campaigns({ a, params, link }: { a: LmAnalysis; params: Params; link: (
   );
 }
 
-function Keywords({ a, params, link, all, negs, negNote }: { a: LmAnalysis; params: Params; link: (p: Params) => string; all: boolean; negs: NegativeChange[]; negNote: string }) {
+function Keywords({ a, params, link, all, negs, negNote, labelStatus }: { a: LmAnalysis; params: Params; link: (p: Params) => string; all: boolean; negs: NegativeChange[]; negNote: string; labelStatus: { total: number; labelled: number; note: string } }) {
   // Negatives are proposed for Search campaigns only (PMax and App don't take keyword negatives here).
   const searchCamp = (c: string) => { const x = a.campaigns.find((k) => k.name === c); return !x || x.channel === 'SEARCH'; };
   const proposed: Record<string, string> = {};
@@ -346,7 +360,7 @@ function Keywords({ a, params, link, all, negs, negNote }: { a: LmAnalysis; para
   const T = a.terms, K = a.keywords;
   const D = a.range.termDays;
   const tabCount: Record<string, number> = {
-    wasted: T.wasted.length, words: T.words.length, intent: T.intents.reduce((z, i) => z + i.terms.length, 0), winners: T.winners.length,
+    wasted: T.wasted.length, words: T.words.length, intent: T.byIntent.length, potential: T.potential.length, winners: T.winners.length,
     quality: K.notRelevant.length + K.lowQuality.length, dupes: K.duplicates.length, priority: K.priority.length,
   };
   return (
@@ -358,63 +372,120 @@ function Keywords({ a, params, link, all, negs, negNote }: { a: LmAnalysis; para
           </Link>
         ))}
       </div>
+      {labelStatus.note ? <p className="text-xs text-amber-800">Intent labels unavailable: {labelStatus.note}</p> : <IntentLabeler business="lm" total={labelStatus.total} labelled={labelStatus.labelled} />}
       <p className="text-xs text-slate-500">Search terms: last {D} days{a.range.hasRecent ? ', with the last 30 days alongside' : ''} · keywords: last 30 days · enabled campaigns and ad groups · {num(T.covered)} search terms covering {inr(T.termSpend)} (the script sends the top searches by spend) · {num(K.count)} keywords.</p>
 
       {k === 'wasted' && (
         <Card title="Search terms that cost money and brought no sign-ups"
-          sub={`Over ${D} days: ${LM_RULES.termMinClicks}+ clicks, at least ${inr(LM_RULES.termMinWaste)} and ${LM_RULES.termWasteRatio}× their campaign’s cost per sign-up, zero sign-ups${a.range.hasRecent ? ', and still spending in the last 30 days' : ''}. Terms already added as negatives are left out. Total ${inr(T.wastedCost)} (about ${inr((T.wastedCost * 7) / D)} a week).`}
+          sub={`Over ${D} days: ${LM_RULES.termMinClicks}+ clicks, at least ${inr(LM_RULES.termMinWaste)} and ${LM_RULES.termWasteRatio}× their campaign’s cost per sign-up, zero sign-ups${a.range.hasRecent ? ', and still spending in the last 30 days' : ''}${T.labelled ? ', and low intent (login, tracking, not a customer)' : ', and not a seller, price or competitor search'}. For login, tracking and not-a-customer searches, sign-ups don’t count (they never recharge), so ₹${LM_RULES.termMinWaste}+ and ${LM_RULES.termMinClicks}+ clicks is enough. Terms already added as negatives are left out. Total ${inr(T.wastedCost)} (about ${inr((T.wastedCost * 7) / D)} a week).`}
           right={T.wasted.length ? <CopyButton label="Copy as [exact] negatives" text={T.wasted.map((x) => `[${x.term}]`).join('\n')} note="Review, then paste into the campaign's negative keywords" /> : null}>
           {T.wasted.length ? (
             <NegativePicker business="lm" proposed={proposed} cap={all ? 1000 : 25} days={D}
-              rows={T.wasted.filter((x) => searchCamp(x.campaign)).map((x) => termRow(x, `${/shiprocket|ship rocket/.test(x.term) ? 'Brand search, likely existing users. ' : ''}No sign-ups · campaign ${cps(x.campaignCps)} per sign-up`))} />
+              rows={T.wasted.filter((x) => searchCamp(x.campaign)).map((x) => termRow(x, !signupsCount(x.intent) ? `${x.intent === 'tracking' ? 'Parcel tracking' : x.intent === 'existing_user' ? 'Login (existing users)' : 'Not a customer'}: ${Math.round(x.signups)} sign-ups that never recharge` : `${/shiprocket|ship rocket/.test(x.term) ? 'Brand search, likely existing users. ' : ''}No sign-ups · campaign ${cps(x.campaignCps)} per sign-up`))} />
           ) : <Empty>No search term crosses the line this month.</Empty>}
         </Card>
       )}
 
-      {k === 'words' && (
-        <Card title="Words that keep costing money across many searches"
-          sub={`One- and two-word parts of search terms over ${D} days, ${inr(LM_RULES.wordMinCost)}+ across ${LM_RULES.wordMinTerms}+ searches, bringing less than half the sign-ups their campaigns normally would. Brand words (shiprocket) are left out. Block the clearly irrelevant ones as phrase negatives.`}>
-          {T.words.length ? (
-            <Table head={['Word', 'Cost', 'Searches', 'Sign-ups', 'Cost/sign-up', 'Normal for these campaigns', 'Examples']} numFrom={1}>
-              {T.words.slice(0, cap(T.words.length)).map((w) => (
-                <tr key={w.word} className="border-b border-slate-100">
-                  <td className={`${td} font-semibold`}>“{w.word}”</td>
-                  <td className={tdn}>{inr(w.cost)}</td>
-                  <td className={tdn}>{num(w.terms)}</td>
-                  <td className={tdn}>{num(w.signups)}</td>
-                  <td className={`${tdn} font-semibold text-orange-800`}>{cps(w.cps)}</td>
-                  <td className={tdn}>{cps(w.expectedCps)}</td>
-                  <td className={`${td} text-xs text-slate-600`}>{w.examples.join(' · ')}</td>
-                </tr>
-              ))}
-            </Table>
-          ) : <Empty>No costly words this month.</Empty>}
-          {T.words.length ? (
-            <div className="mt-5 border-t border-slate-200 pt-4">
-              <p className="mb-2 text-sm font-semibold">Block a word as a phrase negative, campaign by campaign</p>
-              <p className="mb-3 text-xs text-slate-600">A phrase negative blocks <b>every</b> search containing the word in that campaign, including ones that bring sign-ups elsewhere. Pick only the clearly irrelevant ones.</p>
-              <NegativePicker business="lm" proposed={proposed} cap={all ? 1000 : 20} days={D}
-                rows={T.words.reduce((rows: NegRow[], w) => rows.concat(w.campaigns.filter((c) => c.cost >= LM_RULES.termMinWaste && searchCamp(c.name)).map((c) => ({
-                  campaign: c.name, text: cleanKeyword(w.word), matchType: 'PHRASE' as const, cost: c.cost, signups: c.signups,
-                  reason: `“${w.word}”: ${cps(w.cps)} per sign-up overall vs ${cps(w.expectedCps)} normal`, detail: w.examples.slice(0, 2).join(' · '),
-                }))), [])} />
-            </div>
-          ) : null}
-        </Card>
-      )}
-
+      {k === 'words' && (() => {
+        // Words with no sign-ups at all can be blocked; words that bring sign-ups are expensive, not irrelevant.
+        const dead = T.words.filter((w) => w.signups < 0.5);
+        const pricey = T.words.filter((w) => w.signups >= 0.5);
+        const row = (w: LmAnalysis['terms']['words'][number]) => (
+          <tr key={w.word} className="border-b border-slate-100">
+            <td className={`${td} font-semibold`}>“{w.word}”</td>
+            <td className={tdn}>{inr(w.cost)}</td>
+            <td className={tdn}>{num(w.terms)}</td>
+            <td className={tdn}>{num(w.signups)}</td>
+            <td className={`${tdn} font-semibold text-orange-800`}>{cps(w.cps)}</td>
+            <td className={tdn}>{cps(w.expectedCps)}</td>
+            <td className={`${td} text-xs text-slate-600`}>{w.examples.join(' · ')}</td>
+          </tr>
+        );
+        const head = ['Word', 'Cost', 'Searches', 'Sign-ups', 'Cost/sign-up', 'Normal for these campaigns', 'Examples'];
+        const negRows = dead.reduce((rows: NegRow[], w) => rows.concat(w.campaigns.filter((c) => c.cost >= LM_RULES.termMinWaste && searchCamp(c.name) && !c.inKeywords && !c.protected).map((c) => ({
+          campaign: c.name, text: cleanKeyword(w.word), matchType: 'PHRASE' as const, cost: c.cost, signups: c.signups,
+          reason: `“${w.word}”: no sign-ups in ${D} days across ${w.terms} searches`, detail: w.examples.slice(0, 2).join(' · '),
+        }))), []);
+        return (
+          <>
+            <Card title="Words with spend and no sign-ups at all"
+              sub={`One- and two-word parts of search terms over ${D} days: ${inr(LM_RULES.wordMinCost)}+ across ${LM_RULES.wordMinTerms}+ searches and zero sign-ups. These are the candidates for phrase negatives.`}>
+              {dead.length ? (
+                <>
+                  <Table head={head} numFrom={1}>{dead.slice(0, cap(dead.length)).map(row)}</Table>
+                  <div className="mt-5 border-t border-slate-200 pt-4">
+                    <p className="mb-2 text-sm font-semibold">Block as a phrase negative, campaign by campaign</p>
+                    <p className="mb-3 text-xs text-slate-600">A phrase negative blocks <b>every</b> search containing the word in that campaign. Left out: campaigns where the word is part of your own keywords, or appears in a seller, price, competitor, brand or personal-parcel search there.</p>
+                    {negRows.length ? <NegativePicker business="lm" proposed={proposed} cap={all ? 1000 : 20} days={D} rows={negRows} /> : <Empty>Every campaign where these words spend also uses them in its own keywords, so none is offered as a negative.</Empty>}
+                  </div>
+                </>
+              ) : <Empty>No word with real spend and zero sign-ups.</Empty>}
+            </Card>
+            <Card title="Relevant but expensive: don’t block, make them cheaper"
+              sub={`Words that do bring sign-ups, but at ${LM_RULES.wordCostlyRatio}× or more the cost per sign-up their campaigns normally get. Blocking them would lose those sign-ups. Instead: give the best searches their own ad group with matching copy and landing page, add them as exact keywords, or lower bids on them.`}>
+              {pricey.length ? <Table head={head} numFrom={1}>{pricey.slice(0, cap(pricey.length)).map(row)}</Table> : <Empty>None this period.</Empty>}
+            </Card>
+          </>
+        );
+      })()}
 
       {k === 'intent' && (
         <>
-          {T.intents.length ? T.intents.map((it) => (
-            <Card key={it.name} title={it.name} sub={`${it.why} ${num(it.terms.length)} searches · ${inr(it.cost)} · ${num(it.signups)} sign-ups · ${cps(it.cps)} per sign-up (all web: ${cps(a.totals.cps)}).`}
-              right={<CopyButton label="Copy as [exact] negatives" text={it.terms.filter((x) => x.signups < 0.5).map((x) => `[${x.term}]`).join('\n')} note="Only the searches with no sign-ups" />}>
-              <NegativePicker business="lm" proposed={proposed} cap={10} days={D}
-                rows={it.terms.filter((x) => searchCamp(x.campaign) && x.signups < 0.5).map((x) => termRow(x, it.name))} />
-              {it.terms.some((x) => x.signups >= 0.5) ? <p className="mt-2 text-xs text-slate-500">{it.terms.filter((x) => x.signups >= 0.5).length} searches in this group brought sign-ups, so they aren’t offered as negatives.</p> : null}
+          <p className="text-sm text-slate-600">
+            Every search grouped by what the person wanted. <b>High</b> intent (sellers, prices, competitors) is never offered as a negative.
+            <b> Medium</b> (other brand searches, personal parcels) isn’t either. Only <b>low</b> intent (login, tracking, not a customer) can be blocked, and only searches with no sign-ups.
+          </p>
+          {T.byIntent.map((g) => (
+            <Card key={g.intent} title={g.label}
+              sub={`${g.about} ${num(g.terms)} searches · ${inr(g.cost)} · ${num(g.signups)} sign-ups · ${cps(g.cps)} per sign-up (all web: ${cps(a.totals.cps)}).`}
+              right={<Chip cls={g.relevance === 'high' ? 'bg-emerald-100 text-emerald-800' : g.relevance === 'medium' ? 'bg-sky-100 text-sky-900' : g.relevance === 'low' ? 'bg-red-100 text-red-800' : 'bg-slate-100 text-slate-600'}>{g.relevance ? `${g.relevance} intent` : 'not labelled'}</Chip>}>
+              {g.relevance === 'low' ? (
+                <NegativePicker business="lm" proposed={proposed} cap={10} days={D}
+                  rows={g.top.filter((x) => searchCamp(x.campaign) && (x.signups < 0.5 || !signupsCount(x.intent))).map((x) => termRow(x, signupsCount(x.intent) ? g.label : `${g.label}: sign-ups here never recharge`))} />
+              ) : (
+                <Table head={['Search term', 'Campaign', 'Cost', 'Clicks', 'Sign-ups', 'Cost/sign-up']} numFrom={2}>
+                  {g.top.slice(0, 10).map((x, i) => (
+                    <tr key={i} className="border-b border-slate-100">
+                      <td className={`${td} font-medium`}>{x.term}</td>
+                      <td className={`${td} text-xs text-slate-600`}>{x.campaign}</td>
+                      <td className={tdn}>{inr(x.cost)}</td>
+                      <td className={tdn}>{num(x.clicks)}</td>
+                      <td className={tdn}>{num(x.signups)}</td>
+                      <td className={tdn}>{cps(x.cps)}</td>
+                    </tr>
+                  ))}
+                </Table>
+              )}
+              {g.relevance === 'low' && g.top.some((x) => x.signups >= 0.5) ? <p className="mt-2 text-xs text-slate-500">{g.intent !== 'unlabelled' && !signupsCount(g.intent) ? 'Sign-ups from these searches are buyers or existing users who never do a first recharge, so they are offered as negatives anyway.' : 'Searches here that brought sign-ups aren’t offered as negatives.'}</p> : null}
             </Card>
-          )) : <Empty>No jobs, login, tracking or information searches found.</Empty>}
+          ))}
         </>
+      )}
+
+      {k === 'potential' && (
+        <Card title="Potential keywords: high-intent searches that aren’t keywords yet"
+          sub={`Seller, price and competitor searches with 5+ clicks in ${D} days (and personal-parcel searches once they bring sign-ups) that aren’t a keyword anywhere in the account. Not converting yet doesn’t make them bad: give the best ones an exact keyword with their own ad group, copy and landing page, then judge them.`}
+          right={T.potential.length ? <CopyButton label="Copy as [exact] keywords" text={T.potential.map((x) => `[${x.term}]`).join('\n')} /> : null}>
+          {!T.labelled ? <p className="mb-3 rounded-md bg-amber-50 p-2 text-sm text-amber-900">Only searches matched by the fixed rules are judged so far. Label the searches with Claude (above) to fill this list.</p> : null}
+          {T.potential.length ? (
+            <>
+              <Table head={['Search term', 'Intent', 'Campaign · ad group', 'Clicks', 'Cost', 'Sign-ups', 'Cost/sign-up']} numFrom={3}>
+                {T.potential.slice(0, cap(T.potential.length)).map((x, i) => (
+                  <tr key={i} className="border-b border-slate-100">
+                    <td className={`${td} font-medium`}>{x.term}<span className="block text-xs font-normal text-slate-500">came in through “{x.keyword}” ({x.matchType.toLowerCase()})</span></td>
+                    <td className={`${td} text-xs`}>{x.intent ? INTENT_LABEL[x.intent] : '—'}</td>
+                    <td className={`${td} text-xs text-slate-600`}>{x.campaign}<br />{x.adGroup}</td>
+                    <td className={tdn}>{num(x.clicks)}</td>
+                    <td className={tdn}>{inr(x.cost)}</td>
+                    <td className={tdn}>{num(x.signups)}</td>
+                    <td className={tdn}>{cps(x.cps)}</td>
+                  </tr>
+                ))}
+              </Table>
+              <More shown={25} total={all ? 0 : T.potential.length} href={link({ k, all: '1' })} />
+            </>
+          ) : <Empty>No high-intent searches missing as keywords.</Empty>}
+        </Card>
       )}
 
       {k === 'winners' && (

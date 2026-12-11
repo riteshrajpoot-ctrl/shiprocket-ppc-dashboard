@@ -2,6 +2,8 @@
 // Reads the latest snapshot from the LM Google Ads script and turns it into the sections of the LM Google page.
 // Everything here is read-only analysis: it proposes, people decide.
 
+import { ruleIntent, INTENT_INFO, type Intent, type Relevance, type TermIntent } from './intent-rules';
+
 type Row = Record<string, string | number>;
 export type Tabs = Record<string, Row[]>;
 
@@ -64,6 +66,8 @@ const dateOf = (v: any) => s(v).slice(0, 10);
 export type Group = 'Brand' | 'Non-brand' | 'Competitor' | 'PMax' | 'App' | 'Display' | 'Other';
 export const WEB_GROUPS: Group[] = ['Brand', 'Non-brand', 'Competitor', 'PMax'];
 
+export const signupsCount = (intent: Intent | null) => !intent || INTENT_INFO[intent].signupsCount;
+
 export function groupOf(name: string, channel: string): Group {
   const c = channel.toUpperCase();
   if (c === 'MULTI_CHANNEL') return 'App';
@@ -89,8 +93,11 @@ export type LmCampaign = {
   verdict: CampaignVerdict; why: string; otherConversions: { action: string; conversions: number }[];
 };
 export type LmAdGroup = { campaign: string; name: string; spend: number; signups: number; cps: number | null; verdict: 'Best' | 'Keep' | 'Costly' | 'No sign-ups' | 'Too early'; why: string };
-export type LmTerm = { campaign: string; adGroup: string; term: string; keyword: string; matchType: string; cost: number; clicks: number; signups: number; cps: number | null; campaignCps: number | null; recentCost: number; recentClicks: number };
-export type LmWord = { word: string; cost: number; signups: number; cps: number | null; expectedCps: number | null; terms: number; examples: string[]; campaigns: { name: string; cost: number; signups: number }[] };
+export type LmTerm = { campaign: string; adGroup: string; term: string; keyword: string; matchType: string; cost: number; clicks: number; signups: number; cps: number | null; campaignCps: number | null; recentCost: number; recentClicks: number; intent: Intent | null; relevance: Relevance | null };
+// campaigns[].inKeywords: the word is part of an enabled keyword in that campaign, so a negative would block your own keyword.
+// campaigns[].protected: a high/medium-intent search in that campaign contains the word, so blocking it would block good searches.
+export type LmWord = { word: string; cost: number; signups: number; cps: number | null; expectedCps: number | null; terms: number; examples: string[]; campaigns: { name: string; cost: number; signups: number; inKeywords: boolean; protected: boolean }[] };
+export type LmIntentGroup = { intent: Intent | 'unlabelled'; label: string; relevance: Relevance | null; about: string; terms: number; cost: number; signups: number; cps: number | null; top: LmTerm[] };
 export type LmIntent = { name: string; why: string; cost: number; signups: number; cps: number | null; terms: LmTerm[] };
 export type LmWinner = { term: string; campaign: string; adGroup: string; signups: number; cost: number; cps: number | null; campaignCps: number | null; matchedKeyword: string };
 export type LmKeyword = {
@@ -116,7 +123,7 @@ export type LmAnalysis = {
   mix: { group: Group; spend: number; share: number; signups: number; cps: number | null; campaigns: number }[];
   campaigns: LmCampaign[];
   adGroups: Record<string, LmAdGroup[]>;
-  terms: { wasted: LmTerm[]; wastedCost: number; words: LmWord[]; intents: LmIntent[]; winners: LmWinner[]; covered: number; termSpend: number };
+  terms: { wasted: LmTerm[]; wastedCost: number; words: LmWord[]; intents: LmIntent[]; winners: LmWinner[]; potential: LmTerm[]; byIntent: LmIntentGroup[]; labelled: boolean; unlabelledCost: number; covered: number; termSpend: number };
   keywords: { lowQuality: LmKeyword[]; notRelevant: LmKeyword[]; noSignups: LmKeyword[]; duplicates: LmDuplicate[]; priority: LmKeyword[]; count: number; spend: number };
   copy: { adGroups: LmAdGroupCopy[]; weakAds: LmAd[]; counts: Record<string, number>; strength: Record<string, number> };
   competitors: { share: LmShare[]; searches: LmCompetitorSearch[]; auctions: Row[]; auctionWeek: string };
@@ -157,7 +164,8 @@ export function rateLmAssets(tabs: Tabs): LmAsset[] {
 }
 
 // ---------- main ----------
-export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION): LmAnalysis {
+// intents: stored intent labels per search text (from Claude); fixed rules fill the rest.
+export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION, labels: Record<string, TermIntent> = {}): LmAnalysis {
   const R = LM_RULES;
   const t = (name: string) => tabs[name] || [];
   const isSignup = (a: any) => low(a) === low(signupAction);
@@ -315,7 +323,7 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION): 
   t(termTab).forEach((r) => {
     if (low(r.added_or_excluded) === 'excluded') return; // already blocked
     const k = key(r.campaign, r.ad_group, low(r.search_term));
-    const x = termAcc[k] || (termAcc[k] = { campaign: s(r.campaign), adGroup: s(r.ad_group), term: low(r.search_term), keyword: s(r.matched_keyword), matchType: s(r.keyword_match_type), cost: 0, clicks: 0, signups: 0, cps: null, campaignCps: null, recentCost: 0, recentClicks: 0 });
+    const x = termAcc[k] || (termAcc[k] = { campaign: s(r.campaign), adGroup: s(r.ad_group), term: low(r.search_term), keyword: s(r.matched_keyword), matchType: s(r.keyword_match_type), cost: 0, clicks: 0, signups: 0, cps: null, campaignCps: null, recentCost: 0, recentClicks: 0, intent: null, relevance: null });
     x.cost += n(r.cost); x.clicks += n(r.clicks);
   });
   t(termConvTab).forEach((r) => {
@@ -324,6 +332,10 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION): 
     if (x) x.signups += n(r.conversions);
   });
   const terms = Object.keys(termAcc).map((k) => termAcc[k]);
+  // What the person wanted: stored label, else a fixed rule, else unknown.
+  terms.forEach((x) => { const it = labels[x.term] || ruleIntent(x.term); if (it) { x.intent = it.intent; x.relevance = it.relevance; } });
+  const labelled = Object.keys(labels).length > 0;
+  const signupsIgnored = (x: LmTerm) => !!x.intent && !INTENT_INFO[x.intent].signupsCount;
   // Last 30 days per term: from the slim tab with 90-day data, otherwise the window is already 30 days.
   if (has90) {
     t('search_terms_30d').forEach((r) => {
@@ -346,28 +358,44 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION): 
   const blocked = (x: LmTerm) => !!negs[key(x.campaign, x.term)];
 
   // Enough evidence: clicks, spend well above the campaign's cost per sign-up, zero sign-ups in the whole window, still spending now.
-  const wasted = terms.filter((x) => !blocked(x) && x.signups < 0.5 && x.clicks >= R.termMinClicks && x.recentCost > 0
-    && x.cost >= Math.max(R.termMinWaste, R.termWasteRatio * (x.campaignCps || 0)))
+  // Never a negative for high- or medium-intent searches; once searches are labelled, only low-intent ones qualify.
+  // Tracking, login and not-a-customer searches: their sign-ups never recharge, so they don't count (spend and clicks decide).
+  const wasted = terms.filter((x) => {
+    if (blocked(x) || x.relevance === 'high' || x.relevance === 'medium' || (labelled && x.relevance !== 'low')) return false;
+    if (x.clicks < R.termMinClicks || x.recentCost <= 0) return false;
+    if (signupsIgnored(x)) return x.cost >= R.termMinWaste;
+    return x.signups < 0.5 && x.cost >= Math.max(R.termMinWaste, R.termWasteRatio * (x.campaignCps || 0));
+  })
     .sort((a, b) => b.cost - a.cost);
   const wastedCost = wasted.reduce((z, x) => z + x.cost, 0);
+
+  // Enabled keyword texts per campaign, to never propose a negative that blocks the campaign's own keywords.
+  const campKw: Record<string, string[]> = {};
+  t('keywords_30d').forEach((r) => { (campKw[s(r.campaign)] = campKw[s(r.campaign)] || []).push(' ' + low(r.keyword).replace(/\be[\s-]+commerce\b/g, 'ecommerce').split(/[^a-z0-9]+/).join(' ') + ' '); });
+  const wordInKeywords = (camp: string, w: string) => (campKw[camp] || []).some((k) => k.indexOf(' ' + w + ' ') >= 0);
+  const uniq = (xs: string[]) => xs.filter((x, i) => xs.indexOf(x) === i);
 
   // Words that keep costing money across many searches (n-grams of one and two words).
   const STOP: Record<string, boolean> = {};
   'in for the of to and a an with near me my online best top india indian from on at by is how what which service services company companies'.split(' ').forEach((w) => { STOP[w] = true; });
-  const wordAcc: Record<string, { cost: number; signups: number; expected: number; terms: number; ex: { term: string; cost: number }[]; camps: Record<string, { cost: number; signups: number }> }> = {};
+  const wordAcc: Record<string, { cost: number; signups: number; expected: number; terms: number; ex: { term: string; cost: number }[]; camps: Record<string, { cost: number; signups: number; good: number }> }> = {};
   const brandish = /shiprocket|ship rocket|shiprokt|shiproket/;
+  // "e commerce" / "e-commerce" count as one word, so they aren't split into a meaningless "commerce".
+  const norm = (txt: string) => txt.replace(/\be[\s-]+commerce\b/g, 'ecommerce').replace(/\bb2b\b/g, 'b2b');
   terms.forEach((x) => {
-    const toks = x.term.split(/[^a-z0-9]+/).filter((w) => w.length > 1);
+    const toks = norm(x.term).split(/[^a-z0-9]+/).filter((w) => w.length > 1);
     const grams: Record<string, boolean> = {};
     toks.forEach((w, i) => {
       if (!STOP[w]) grams[w] = true;
-      if (i < toks.length - 1 && !(STOP[w] && STOP[toks[i + 1]])) grams[w + ' ' + toks[i + 1]] = true;
+      // two-word phrases only when both words carry meaning (no "partner for", "courier in")
+      if (i < toks.length - 1 && !STOP[w] && !STOP[toks[i + 1]]) grams[w + ' ' + toks[i + 1]] = true;
     });
     Object.keys(grams).forEach((g) => {
       if (brandish.test(g)) return;
       const a = wordAcc[g] || (wordAcc[g] = { cost: 0, signups: 0, expected: 0, terms: 0, ex: [], camps: {} });
-      const cc = a.camps[x.campaign] || (a.camps[x.campaign] = { cost: 0, signups: 0 });
+      const cc = a.camps[x.campaign] || (a.camps[x.campaign] = { cost: 0, signups: 0, good: 0 });
       cc.cost += x.cost; cc.signups += x.signups;
+      if (x.relevance === 'high' || x.relevance === 'medium') cc.good += 1;
       a.cost += x.cost; a.signups += x.signups; a.terms += 1; a.ex.push({ term: x.term, cost: x.cost });
       // sign-ups this spend would have brought at its own campaign's cost per sign-up
       if (x.campaignCps) a.expected += x.cost / x.campaignCps;
@@ -379,8 +407,8 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION): 
     return a.cost >= R.wordMinCost && a.terms >= R.wordMinTerms && a.expected >= 2 && a.signups * R.wordCostlyRatio <= a.expected;
   }).map((w) => {
     const a = wordAcc[w];
-    return { word: w, cost: a.cost, signups: a.signups, cps: safeDiv(a.cost, a.signups), expectedCps: safeDiv(a.cost, a.expected), terms: a.terms, examples: a.ex.sort((p, q) => q.cost - p.cost).slice(0, 4).map((e) => e.term),
-      campaigns: Object.keys(a.camps).map((c) => ({ name: c, cost: a.camps[c].cost, signups: a.camps[c].signups })).sort((p, q) => q.cost - p.cost) };
+    return { word: w, cost: a.cost, signups: a.signups, cps: safeDiv(a.cost, a.signups), expectedCps: safeDiv(a.cost, a.expected), terms: a.terms, examples: uniq(a.ex.sort((p, q) => q.cost - p.cost).map((e) => e.term)).slice(0, 4),
+      campaigns: Object.keys(a.camps).map((c) => ({ name: c, cost: a.camps[c].cost, signups: a.camps[c].signups, inKeywords: wordInKeywords(c, w), protected: a.camps[c].good > 0 })).sort((p, q) => q.cost - p.cost) };
   })
     .sort((a, b) => b.cost - a.cost);
   // Keep the most useful words: drop a two-word phrase if its single word already says it with similar cost.
@@ -413,6 +441,40 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION): 
   const winners = Object.keys(winAcc).map((k) => winAcc[k]).map((w) => { w.cps = safeDiv(w.cost, w.signups); return w; })
     .filter((w) => w.signups >= R.winnerMinSignups && w.cps !== null && (w.campaignCps === null || w.cps <= w.campaignCps))
     .sort((a, b) => b.signups - a.signups);
+
+  // Potential keywords: high-intent searches that aren't keywords yet, even if they haven't converted (yet);
+  // medium-intent ones (e.g. personal parcel) only once they bring sign-ups. Converting winners are listed separately.
+  const winnerTerms: Record<string, boolean> = {};
+  winners.forEach((w) => { winnerTerms[w.term] = true; });
+  // One row per search text (summed across ad groups), shown under the ad group where it spent most.
+  const potAcc: Record<string, LmTerm> = {};
+  const potBest: Record<string, number> = {};
+  terms.forEach((x) => {
+    if (kwText[x.term] || winnerTerms[x.term] || blocked(x) || (x.relevance !== 'high' && x.relevance !== 'medium')) return;
+    const p = potAcc[x.term];
+    if (!p) { potAcc[x.term] = { ...x }; potBest[x.term] = x.cost; return; }
+    if (x.cost > potBest[x.term]) { potBest[x.term] = x.cost; p.campaign = x.campaign; p.adGroup = x.adGroup; p.keyword = x.keyword; p.matchType = x.matchType; }
+    p.cost += x.cost; p.clicks += x.clicks; p.signups += x.signups;
+  });
+  const potential = Object.keys(potAcc).map((k) => potAcc[k]).map((p) => { p.cps = safeDiv(p.cost, p.signups); return p; })
+    .filter((x) => (x.relevance === 'high' && x.clicks >= 5) || (x.relevance === 'medium' && x.signups >= 1))
+    .sort((a, b) => b.signups - a.signups || b.cost - a.cost).slice(0, 300);
+
+  // Spend by intent.
+  const groupAcc: Record<string, LmIntentGroup> = {};
+  terms.forEach((x) => {
+    const k = x.intent || 'unlabelled';
+    const info = x.intent ? INTENT_INFO[x.intent] : null;
+    const g = groupAcc[k] || (groupAcc[k] = { intent: k as LmIntentGroup['intent'], label: info ? info.label : 'Not labelled yet', relevance: info ? info.relevance : null, about: info ? info.about : 'Label these searches to judge them.', terms: 0, cost: 0, signups: 0, cps: null, top: [] });
+    g.terms += 1; g.cost += x.cost; g.signups += x.signups; g.top.push(x);
+  });
+  const relOrder: Record<string, number> = { high: 0, medium: 1, low: 2 };
+  const byIntent = Object.keys(groupAcc).map((k) => groupAcc[k]).map((g) => {
+    g.cps = safeDiv(g.cost, g.signups);
+    g.top = g.top.sort((a, b) => b.cost - a.cost).slice(0, 15);
+    return g;
+  }).sort((a, b) => (a.relevance === null ? 3 : relOrder[a.relevance]) - (b.relevance === null ? 3 : relOrder[b.relevance]) || b.cost - a.cost);
+  const unlabelledCost = groupAcc.unlabelled ? groupAcc.unlabelled.cost : 0;
 
   // ----- keywords (30 days) -----
   const kwSign: Record<string, number> = {};
@@ -605,6 +667,7 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION): 
   const dupExcess = duplicates.reduce((z, d) => z + d.excess, 0);
   if (dupExcess > 0) fixes.push({ section: 'keywords', kind: 'save', perWeek: dupExcess * wk, title: `Stop ${duplicates.length} keywords competing across campaigns`, detail: `The same keyword runs in several campaigns at very different costs per sign-up: up to ₹${Math.round(dupExcess).toLocaleString('en-IN')} extra paid in 30 days.` });
   if (winners.length) fixes.push({ section: 'keywords', kind: 'grow', perWeek: 0, title: `Add ${winners.length} converting searches as keywords`, detail: `${Math.round(winners.reduce((z, w) => z + w.signups, 0))} sign-ups in ${termDays} days came from searches that aren’t keywords yet.` });
+  if (potential.length) fixes.push({ section: 'keywords', kind: 'grow', perWeek: 0, title: `${potential.length} high-intent searches aren’t keywords yet`, detail: 'Seller, price and competitor searches already getting clicks: add the best as exact keywords with their own copy.' });
   brandCapped.forEach((c) => fixes.push({ section: 'budget', kind: 'grow', perWeek: 0, title: `Give ${c.name} more budget`, detail: `Your cheapest sign-ups, but ${Math.round((c.lostBudget || 0) * 100)}% of brand searches don’t show an ad because of budget.` }));
   if (copyGroups.length) fixes.push({ section: 'copy', kind: 'fix', perWeek: 0, title: `Replace ${counts.Low} Low ad lines`, detail: `${copyGroups.length} ad groups have lines that bring far fewer sign-ups than the rest.` });
   if (notRelevant.length) fixes.push({ section: 'keywords', kind: 'fix', perWeek: 0, title: `${notRelevant.length} keywords don’t match their ad copy`, detail: 'Ad relevance is below average: move them to a better ad group or add them to the ad copy.' });
@@ -615,7 +678,7 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION): 
     overview: fixes.length,
     impact: 0,
     campaigns: campaigns.filter((c) => c.verdict === 'Cut' || c.verdict === 'Costly' || c.verdict === 'Check tracking').length,
-    keywords: wasted.length + intents.reduce((z, i) => z + i.terms.length, 0) + winners.length + lowQuality.length + duplicates.length,
+    keywords: wasted.length + winners.length + potential.length + lowQuality.length + duplicates.length,
     copy: counts.Low + weakAds.filter((a) => a.strength === 'POOR').length,
     competitors: searches.filter((x) => x.inOtherCampaigns > 0).length,
     budget: takeFrom.length + giveTo.length + brandCapped.length,
@@ -625,7 +688,7 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION): 
   return {
     range: { start, end, prevStart, prevEnd, detailDays: 30, termDays, hasRecent: has90 },
     totals, mix, campaigns, adGroups,
-    terms: { wasted, wastedCost, words: wordsOut.slice(0, 40), intents, winners, covered: terms.length, termSpend },
+    terms: { wasted, wastedCost, words: wordsOut.slice(0, 40), intents, winners, potential, byIntent, labelled, unlabelledCost, covered: terms.length, termSpend },
     keywords: { lowQuality, notRelevant, noSignups, duplicates, priority, count: keywords.length, spend: kwSpend },
     copy: { adGroups: copyGroups, weakAds, counts, strength },
     competitors: { share, searches, auctions, auctionWeek },
