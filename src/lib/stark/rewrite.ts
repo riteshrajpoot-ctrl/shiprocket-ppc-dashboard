@@ -42,7 +42,7 @@ export function listGroups(tabs: Tabs): GroupSummary[] {
 }
 
 // Numbers a suggestion may contain: those in approved offers. "2W", "3W" and "4W" are vehicle names, not claims.
-function allowedNumbers(offers: Offer[]): Record<string, boolean> {
+export function allowedNumbers(offers: Offer[]): Record<string, boolean> {
   const ok: Record<string, boolean> = {};
   offers.forEach((o) => {
     ([o.claim, o.value, o.conditions].join(' ').match(/\d[\d,]*(\.\d+)?/g) || []).forEach((m) => { ok[m.replace(/,/g, '')] = true; });

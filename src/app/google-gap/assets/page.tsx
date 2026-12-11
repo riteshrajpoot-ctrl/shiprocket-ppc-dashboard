@@ -11,6 +11,7 @@ import { listChanges, type AdChange } from '../../../lib/stark/changes';
 import { getGoogleSnapshot } from '../../../lib/google';
 import { listOffers, usableOffers, type Offer } from '../../../lib/stark/offers';
 import { listGroups, savedRewrites, type RewriteResult } from '../../../lib/stark/rewrite';
+import { listLmGroups } from '../../../lib/stark/rewrite-lm';
 import { loadGoogle } from '../../../lib/stark/context';
 import { getStatuses, syncRecs, type StatusRow, type StoredRec } from '../../../lib/stark/actions';
 
@@ -20,9 +21,7 @@ export const maxDuration = 60;
 export default async function AssetRewritesPage({ searchParams }: { searchParams: { b?: string } }) {
   const business = currentBusiness(searchParams.b);
   const head = <StarkHeader business={business} path="/google-gap/assets" />;
-  if (business.key !== 'quick') {
-    return (<>{head}<main className="mx-auto max-w-3xl p-8 text-slate-900"><h1 className="text-2xl font-semibold">Rewrite Low assets</h1><p className="mt-3 text-sm text-slate-600">Google data is connected for Shiprocket Quick first. Shiprocket LM follows once its Google script is set up.</p></main></>);
-  }
+  const isLm = business.key === 'lm';
 
   const notes: string[] = [];
   let offers: Offer[] = [];
@@ -35,13 +34,13 @@ export default async function AssetRewritesPage({ searchParams }: { searchParams
   try { changes = await listChanges(business.key); } catch (e) { notes.push(`Change log: ${(e as Error).message}`); }
   try {
     const snap = await getGoogleSnapshot(business.key);
-    if (snap) { groups = listGroups(snap.tabs); receivedAt = snap.receivedAt; } else notes.push('No Google data yet.');
+    if (snap) { groups = isLm ? listLmGroups(snap.tabs) : listGroups(snap.tabs); receivedAt = snap.receivedAt; } else notes.push('No Google data yet.');
   } catch (e) { notes.push(`Google data: ${(e as Error).message}`); }
 
   // The "Replace Low assets" recommendation from the Google page, so the team can mark it done here.
   let refresh: StoredRec | null = null;
   let refreshStatus: StatusRow | null = null;
-  try {
+  if (!isLm) try {
     const h = headers();
     const g = await loadGoogle(business.key, `${h.get('x-forwarded-proto') || 'https'}://${h.get('host')}`);
     if (g) {
@@ -60,16 +59,17 @@ export default async function AssetRewritesPage({ searchParams }: { searchParams
       {head}
       <main className="mx-auto flex max-w-6xl flex-col gap-6 p-6 text-slate-900 lg:p-8">
         <header className="flex flex-col gap-1">
-          <Link href="/google-gap" className="text-sm font-medium text-slate-600 underline underline-offset-2">← Google Keywords Gap &amp; Wasted Spend</Link>
-          <h1 className="text-3xl font-semibold tracking-tight">Rewrite Low assets with Claude</h1>
+          <Link href={isLm ? '/google-gap?b=lm&s=copy' : '/google-gap'} className="text-sm font-medium text-slate-600 underline underline-offset-2">← {isLm ? 'LM Google · Ad copy' : 'Google Keywords Gap & Wasted Spend'}</Link>
+          <h1 className="text-3xl font-semibold tracking-tight">{isLm ? 'Rewrite Low ad lines with Claude' : 'Rewrite Low assets with Claude'}</h1>
           <p className="max-w-3xl text-sm text-slate-600">
-            Claude compares each ad group’s Low-rated headlines and descriptions with its Best and Good ones, and writes 2–3 replacements each, using only the
-            approved offers below. Every suggestion is checked: Google’s character limits, no repeats, and no number that isn’t in your approved list.
+            {isLm
+              ? 'Low and Best are STARK’s own rating (sign-ups per impression against the rest of the ad group, 30 days). Claude rewrites each Low headline or description of the Search ads, matching the ad group’s keywords and using only the approved offers below. Every suggestion is checked: character limits, no repeats, no competitor names, and no number that isn’t in your approved list.'
+              : 'Claude compares each ad group’s Low-rated headlines and descriptions with its Best and Good ones, and writes 2–3 replacements each, using only the approved offers below. Every suggestion is checked: Google’s character limits, no repeats, and no number that isn’t in your approved list.'}
           </p>
           {notes.map((n) => <p key={n} className="text-xs text-amber-800">{n}</p>)}
         </header>
 
-        <StaleBanner receivedAt={receivedAt} />
+        <StaleBanner receivedAt={receivedAt} script={isLm ? 'Stark-LM-google-ads' : undefined} />
 
         <OffersPanel business={business.key} initial={offers} />
 
@@ -77,7 +77,7 @@ export default async function AssetRewritesPage({ searchParams }: { searchParams
 
         <ChangesLog initial={changes} />
 
-        <section className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-4">
+        {!isLm && <section className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-4">
           <h2 className="text-lg font-semibold">After the changes are applied</h2>
           <p className="text-sm leading-relaxed text-slate-700">
             Mark the recommendation below as done, with the date the changes went live, so Tool Impact measures the result a week later.
@@ -89,7 +89,7 @@ export default async function AssetRewritesPage({ searchParams }: { searchParams
               <RecStatus id={refresh.id} initial={refreshStatus} />
             </div>
           ) : <p className="text-sm text-slate-500">No “Replace Low assets” recommendation this week.</p>}
-        </section>
+        </section>}
       </main>
     </>
   );

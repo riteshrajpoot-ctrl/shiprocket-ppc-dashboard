@@ -89,7 +89,7 @@ export type LmCampaign = {
 };
 export type LmAdGroup = { campaign: string; name: string; spend: number; signups: number; cps: number | null; verdict: 'Best' | 'Keep' | 'Costly' | 'No sign-ups' | 'Too early'; why: string };
 export type LmTerm = { campaign: string; adGroup: string; term: string; keyword: string; matchType: string; cost: number; clicks: number; signups: number; cps: number | null; campaignCps: number | null };
-export type LmWord = { word: string; cost: number; signups: number; cps: number | null; expectedCps: number | null; terms: number; examples: string[] };
+export type LmWord = { word: string; cost: number; signups: number; cps: number | null; expectedCps: number | null; terms: number; examples: string[]; campaigns: { name: string; cost: number; signups: number }[] };
 export type LmIntent = { name: string; why: string; cost: number; signups: number; cps: number | null; terms: LmTerm[] };
 export type LmWinner = { term: string; campaign: string; adGroup: string; signups: number; cost: number; cps: number | null; campaignCps: number | null; matchedKeyword: string };
 export type LmKeyword = {
@@ -100,7 +100,7 @@ export type LmKeyword = {
 };
 export type LmDuplicate = { keyword: string; matchType: string; copies: { campaign: string; adGroup: string; cost: number; signups: number; cps: number | null }[]; excess: number };
 export type LmCompetitorSearch = { name: string; cost: number; signups: number; cps: number | null; inCompetitorCampaigns: number; inOtherCampaigns: number; campaigns: string[] };
-export type LmAsset = { campaign: string; adGroup: string; field: string; text: string; impressions: number; clicks: number; conversions: number; rate: number; ratio: number | null; rating: 'Best' | 'Good' | 'Low' | 'Too early' };
+export type LmAsset = { id: string; campaign: string; adGroup: string; field: string; text: string; impressions: number; clicks: number; conversions: number; rate: number; ratio: number | null; rating: 'Best' | 'Good' | 'Low' | 'Too early' };
 export type LmAdGroupCopy = { campaign: string; adGroup: string; low: LmAsset[]; best: LmAsset[]; cost: number };
 export type LmAd = { campaign: string; adGroup: string; adId: string; strength: string; cost: number; conversions: number; headlines: number; descriptions: number; finalUrl: string };
 export type LmShare = { group: Group; spend: number; impressionShare: number | null; lostBudget: number | null; lostRank: number | null };
@@ -125,6 +125,35 @@ export type LmAnalysis = {
   counts: Record<SectionKey, number>;
   atStake: number;
 };
+
+// ---------- ad lines ----------
+// Google no longer rates single ad lines through the API, so STARK rates each line against the other lines
+// of the same field in the same ad group: sign-ups (conversions) per 1,000 impressions.
+const hashId = (txt: string) => { let h = 5381; for (let i = 0; i < txt.length; i++) h = ((h * 33) ^ txt.charCodeAt(i)) >>> 0; return h.toString(36); };
+export function rateLmAssets(tabs: Tabs): LmAsset[] {
+  const R = LM_RULES;
+  const assets = (tabs['ad_assets_30d'] || []).filter((r) => s(r.enabled) !== 'no');
+  const agField: Record<string, { impr: number; conv: number }> = {};
+  assets.forEach((r) => { const k = key(r.campaign, r.ad_group, r.field); const x = agField[k] || (agField[k] = { impr: 0, conv: 0 }); x.impr += n(r.impressions); x.conv += n(r.conversions); });
+  const assetMerge: Record<string, LmAsset> = {};
+  assets.forEach((r) => {
+    const k = key(r.campaign, r.ad_group, r.field, low(r.text));
+    const x = assetMerge[k] || (assetMerge[k] = { id: hashId(s(r.field) + ' ' + low(r.text)), campaign: s(r.campaign), adGroup: s(r.ad_group), field: s(r.field), text: s(r.text), impressions: 0, clicks: 0, conversions: 0, rate: 0, ratio: null, rating: 'Too early' });
+    x.impressions += n(r.impressions); x.clicks += n(r.clicks); x.conversions += n(r.conversions);
+  });
+  return Object.keys(assetMerge).map((k) => assetMerge[k]).map((a) => {
+    const g = agField[key(a.campaign, a.adGroup, a.field)];
+    const avg = g && g.impr ? g.conv / g.impr : 0;
+    a.rate = a.impressions ? (a.conversions / a.impressions) * 1000 : 0;
+    a.ratio = avg > 0 && a.impressions ? (a.conversions / a.impressions) / avg : null;
+    const expected = avg * a.impressions; // sign-ups this line would have had at the ad group's average
+    if (a.impressions < R.assetMinImpr || expected < 2 || a.ratio === null) a.rating = 'Too early';
+    else if (a.ratio <= R.assetLow) a.rating = 'Low';
+    else if (a.ratio >= R.assetBest && a.conversions >= 3) a.rating = 'Best';
+    else a.rating = 'Good';
+    return a;
+  });
+}
 
 // ---------- main ----------
 export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION): LmAnalysis {
@@ -310,7 +339,7 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION): 
   // Words that keep costing money across many searches (n-grams of one and two words).
   const STOP: Record<string, boolean> = {};
   'in for the of to and a an with near me my online best top india indian from on at by is how what which service services company companies'.split(' ').forEach((w) => { STOP[w] = true; });
-  const wordAcc: Record<string, { cost: number; signups: number; expected: number; terms: number; ex: { term: string; cost: number }[] }> = {};
+  const wordAcc: Record<string, { cost: number; signups: number; expected: number; terms: number; ex: { term: string; cost: number }[]; camps: Record<string, { cost: number; signups: number }> }> = {};
   const brandish = /shiprocket|ship rocket|shiprokt|shiproket/;
   terms.forEach((x) => {
     const toks = x.term.split(/[^a-z0-9]+/).filter((w) => w.length > 1);
@@ -321,7 +350,9 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION): 
     });
     Object.keys(grams).forEach((g) => {
       if (brandish.test(g)) return;
-      const a = wordAcc[g] || (wordAcc[g] = { cost: 0, signups: 0, expected: 0, terms: 0, ex: [] });
+      const a = wordAcc[g] || (wordAcc[g] = { cost: 0, signups: 0, expected: 0, terms: 0, ex: [], camps: {} });
+      const cc = a.camps[x.campaign] || (a.camps[x.campaign] = { cost: 0, signups: 0 });
+      cc.cost += x.cost; cc.signups += x.signups;
       a.cost += x.cost; a.signups += x.signups; a.terms += 1; a.ex.push({ term: x.term, cost: x.cost });
       // sign-ups this spend would have brought at its own campaign's cost per sign-up
       if (x.campaignCps) a.expected += x.cost / x.campaignCps;
@@ -333,7 +364,8 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION): 
     return a.cost >= R.wordMinCost && a.terms >= R.wordMinTerms && a.expected >= 2 && a.signups * R.wordCostlyRatio <= a.expected;
   }).map((w) => {
     const a = wordAcc[w];
-    return { word: w, cost: a.cost, signups: a.signups, cps: safeDiv(a.cost, a.signups), expectedCps: safeDiv(a.cost, a.expected), terms: a.terms, examples: a.ex.sort((p, q) => q.cost - p.cost).slice(0, 4).map((e) => e.term) };
+    return { word: w, cost: a.cost, signups: a.signups, cps: safeDiv(a.cost, a.signups), expectedCps: safeDiv(a.cost, a.expected), terms: a.terms, examples: a.ex.sort((p, q) => q.cost - p.cost).slice(0, 4).map((e) => e.term),
+      campaigns: Object.keys(a.camps).map((c) => ({ name: c, cost: a.camps[c].cost, signups: a.camps[c].signups })).sort((p, q) => q.cost - p.cost) };
   })
     .sort((a, b) => b.cost - a.cost);
   // Keep the most useful words: drop a two-word phrase if its single word already says it with similar cost.
@@ -409,29 +441,7 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION): 
   const priority = keywords.filter((k) => k.cost > 0).sort((a, b) => b.cost - a.cost).slice(0, 15);
 
   // ----- ad copy (30 days) -----
-  // Google no longer rates single ad lines through the API, so STARK rates each line against the other lines
-  // of the same field in the same ad group: sign-ups (conversions) per 1,000 impressions.
-  const assets = t('ad_assets_30d').filter((r) => s(r.enabled) !== 'no');
-  const agField: Record<string, { impr: number; conv: number }> = {};
-  assets.forEach((r) => { const k = key(r.campaign, r.ad_group, r.field); const x = agField[k] || (agField[k] = { impr: 0, conv: 0 }); x.impr += n(r.impressions); x.conv += n(r.conversions); });
-  const assetMerge: Record<string, LmAsset> = {};
-  assets.forEach((r) => {
-    const k = key(r.campaign, r.ad_group, r.field, low(r.text));
-    const x = assetMerge[k] || (assetMerge[k] = { campaign: s(r.campaign), adGroup: s(r.ad_group), field: s(r.field), text: s(r.text), impressions: 0, clicks: 0, conversions: 0, rate: 0, ratio: null, rating: 'Too early' });
-    x.impressions += n(r.impressions); x.clicks += n(r.clicks); x.conversions += n(r.conversions);
-  });
-  const rated: LmAsset[] = Object.keys(assetMerge).map((k) => assetMerge[k]).map((a) => {
-    const g = agField[key(a.campaign, a.adGroup, a.field)];
-    const avg = g && g.impr ? g.conv / g.impr : 0;
-    a.rate = a.impressions ? (a.conversions / a.impressions) * 1000 : 0;
-    a.ratio = avg > 0 && a.impressions ? (a.conversions / a.impressions) / avg : null;
-    const expected = avg * a.impressions; // sign-ups this line would have had at the ad group's average
-    if (a.impressions < R.assetMinImpr || expected < 2 || a.ratio === null) a.rating = 'Too early';
-    else if (a.ratio <= R.assetLow) a.rating = 'Low';
-    else if (a.ratio >= R.assetBest && a.conversions >= 3) a.rating = 'Best';
-    else a.rating = 'Good';
-    return a;
-  });
+  const rated = rateLmAssets(tabs);
   const counts: Record<string, number> = { Best: 0, Good: 0, Low: 0, 'Too early': 0 };
   rated.forEach((a) => { counts[a.rating] += 1; });
   const copyAcc: Record<string, LmAdGroupCopy> = {};

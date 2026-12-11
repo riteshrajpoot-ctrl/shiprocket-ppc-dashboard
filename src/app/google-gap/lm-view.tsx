@@ -3,6 +3,9 @@ import { unstable_cache } from 'next/cache';
 import StarkHeader from '../../components/stark-header';
 import StaleBanner from '../../components/stale-banner';
 import CopyButton from '../../components/copy-button';
+import NegativePicker, { type NegRow } from '../../components/negative-picker';
+import NegativesLog from '../../components/negatives-log';
+import { listNegatives, cleanKeyword, type NegativeChange } from '../../lib/stark/negatives';
 import type { Business } from '../../lib/stark/businesses';
 import { getGoogleSnapshot } from '../../lib/google';
 import { analyzeLm, LM_RULES, LM_SIGNUP_ACTION, type LmAnalysis, type SectionKey, type Group, type CampaignVerdict } from '../../lib/google/lm';
@@ -130,6 +133,12 @@ export default async function LmGoogleView({ business, searchParams }: { busines
   const snap = data;
 
   const section: SectionKey = (SECTIONS.find((x) => x.key === searchParams.s) || SECTIONS[0]).key;
+  // Negatives already proposed (live from the database, not cached), so nothing is proposed twice.
+  let negs: NegativeChange[] = [];
+  let negNote = '';
+  if (section === 'keywords') {
+    try { negs = await listNegatives('lm'); } catch (e) { negNote = (e as Error).message; }
+  }
   const all = searchParams.all === '1';
   const link = (p: Params) => {
     const q = new URLSearchParams({ b: 'lm' });
@@ -180,7 +189,7 @@ export default async function LmGoogleView({ business, searchParams }: { busines
             <StaleBanner receivedAt={snap.receivedAt} script="Stark-LM-google-ads" />
             {section === 'overview' && <Overview a={a} />}
             {section === 'campaigns' && <Campaigns a={a} params={searchParams} link={link} />}
-            {section === 'keywords' && <Keywords a={a} params={searchParams} link={link} all={all} />}
+            {section === 'keywords' && <Keywords a={a} params={searchParams} link={link} all={all} negs={negs} negNote={negNote} />}
             {section === 'copy' && <Copy a={a} link={link} all={all} />}
             {section === 'competitors' && <Competitors a={a} />}
             {section === 'budget' && <Budget a={a} />}
@@ -315,7 +324,18 @@ function Campaigns({ a, params, link }: { a: LmAnalysis; params: Params; link: (
   );
 }
 
-function Keywords({ a, params, link, all }: { a: LmAnalysis; params: Params; link: (p: Params) => string; all: boolean }) {
+function Keywords({ a, params, link, all, negs, negNote }: { a: LmAnalysis; params: Params; link: (p: Params) => string; all: boolean; negs: NegativeChange[]; negNote: string }) {
+  // Negatives are proposed for Search campaigns only (PMax and App don't take keyword negatives here).
+  const searchCamp = (c: string) => { const x = a.campaigns.find((k) => k.name === c); return !x || x.channel === 'SEARCH'; };
+  const proposed: Record<string, string> = {};
+  negs.forEach((nc) => {
+    if (nc.op !== 'add' || ['queued', 'awaiting', 'preview', 'applied'].indexOf(nc.status) < 0) return;
+    proposed[`${nc.campaign}|${nc.adGroup}|${nc.text}|${nc.matchType}`.toLowerCase()] = nc.status === 'applied' ? 'Added' : 'Sent for approval';
+  });
+  const termRow = (x: LmAnalysis['terms']['wasted'][number], reason: string): NegRow => ({
+    campaign: x.campaign, text: cleanKeyword(x.term), matchType: 'EXACT', cost: x.cost, signups: x.signups, reason,
+    detail: `matched “${x.keyword}” (${x.matchType.toLowerCase()}) in ${x.adGroup}`,
+  });
   const k = KW_TABS.find((x) => x.key === params.k) ? (params.k as string) : 'wasted';
   const cap = (n: number) => (all ? n : Math.min(n, 25));
   const T = a.terms, K = a.keywords;
@@ -339,20 +359,8 @@ function Keywords({ a, params, link, all }: { a: LmAnalysis; params: Params; lin
           sub={`At least ${inr(LM_RULES.termMinWaste)} and ${LM_RULES.termWasteRatio}× their campaign’s cost per sign-up, with zero sign-ups. Terms already added as negatives are left out. Total ${inr(T.wastedCost)}.`}
           right={T.wasted.length ? <CopyButton label="Copy as [exact] negatives" text={T.wasted.map((x) => `[${x.term}]`).join('\n')} note="Review, then paste into the campaign's negative keywords" /> : null}>
           {T.wasted.length ? (
-            <>
-              <Table head={['Search term', 'Campaign · ad group', 'Cost', 'Clicks', 'Campaign cost/sign-up']} numFrom={2}>
-                {T.wasted.slice(0, cap(T.wasted.length)).map((x, i) => (
-                  <tr key={i} className="border-b border-slate-100">
-                    <td className={`${td} font-medium`}>{x.term}<span className="block text-xs font-normal text-slate-500">matched “{x.keyword}” ({x.matchType.toLowerCase()})</span></td>
-                    <td className={`${td} text-xs text-slate-600`}>{x.campaign}<br />{x.adGroup}</td>
-                    <td className={tdn}>{inr(x.cost)}</td>
-                    <td className={tdn}>{num(x.clicks)}</td>
-                    <td className={tdn}>{cps(x.campaignCps)}</td>
-                  </tr>
-                ))}
-              </Table>
-              <More shown={25} total={all ? 0 : T.wasted.length} href={link({ k, all: '1' })} />
-            </>
+            <NegativePicker business="lm" proposed={proposed} cap={all ? 1000 : 25}
+              rows={T.wasted.filter((x) => searchCamp(x.campaign)).map((x) => termRow(x, `${/shiprocket|ship rocket/.test(x.term) ? 'Brand search, likely existing users. ' : ''}No sign-ups · campaign ${cps(x.campaignCps)} per sign-up`))} />
           ) : <Empty>No search term crosses the line this month.</Empty>}
         </Card>
       )}
@@ -375,25 +383,29 @@ function Keywords({ a, params, link, all }: { a: LmAnalysis; params: Params; lin
               ))}
             </Table>
           ) : <Empty>No costly words this month.</Empty>}
+          {T.words.length ? (
+            <div className="mt-5 border-t border-slate-200 pt-4">
+              <p className="mb-2 text-sm font-semibold">Block a word as a phrase negative, campaign by campaign</p>
+              <p className="mb-3 text-xs text-slate-600">A phrase negative blocks <b>every</b> search containing the word in that campaign, including ones that bring sign-ups elsewhere. Pick only the clearly irrelevant ones.</p>
+              <NegativePicker business="lm" proposed={proposed} cap={all ? 1000 : 20}
+                rows={T.words.reduce((rows: NegRow[], w) => rows.concat(w.campaigns.filter((c) => c.cost >= LM_RULES.termMinWaste && searchCamp(c.name)).map((c) => ({
+                  campaign: c.name, text: cleanKeyword(w.word), matchType: 'PHRASE' as const, cost: c.cost, signups: c.signups,
+                  reason: `“${w.word}”: ${cps(w.cps)} per sign-up overall vs ${cps(w.expectedCps)} normal`, detail: w.examples.slice(0, 2).join(' · '),
+                }))), [])} />
+            </div>
+          ) : null}
         </Card>
       )}
+
 
       {k === 'intent' && (
         <>
           {T.intents.length ? T.intents.map((it) => (
             <Card key={it.name} title={it.name} sub={`${it.why} ${num(it.terms.length)} searches · ${inr(it.cost)} · ${num(it.signups)} sign-ups · ${cps(it.cps)} per sign-up (all web: ${cps(a.totals.cps)}).`}
               right={<CopyButton label="Copy as [exact] negatives" text={it.terms.filter((x) => x.signups < 0.5).map((x) => `[${x.term}]`).join('\n')} note="Only the searches with no sign-ups" />}>
-              <Table head={['Search term', 'Campaign', 'Cost', 'Sign-ups']} numFrom={2}>
-                {it.terms.slice(0, all ? it.terms.length : 10).map((x, i) => (
-                  <tr key={i} className="border-b border-slate-100">
-                    <td className={`${td} font-medium`}>{x.term}</td>
-                    <td className={`${td} text-xs text-slate-600`}>{x.campaign}</td>
-                    <td className={tdn}>{inr(x.cost)}</td>
-                    <td className={tdn}>{num(x.signups)}</td>
-                  </tr>
-                ))}
-              </Table>
-              <More shown={10} total={all ? 0 : it.terms.length} href={link({ k, all: '1' })} />
+              <NegativePicker business="lm" proposed={proposed} cap={10}
+                rows={it.terms.filter((x) => searchCamp(x.campaign) && x.signups < 0.5).map((x) => termRow(x, it.name))} />
+              {it.terms.some((x) => x.signups >= 0.5) ? <p className="mt-2 text-xs text-slate-500">{it.terms.filter((x) => x.signups >= 0.5).length} searches in this group brought sign-ups, so they aren’t offered as negatives.</p> : null}
             </Card>
           )) : <Empty>No jobs, login, tracking or information searches found.</Empty>}
         </>
@@ -482,6 +494,9 @@ function Keywords({ a, params, link, all }: { a: LmAnalysis; params: Params; lin
           </Table>
         </Card>
       )}
+      <Card title="Negatives sent for approval" sub="Status from the “STARK apply” script in the LM account. Each one needs a Yes in the “Approvals” tab of the LM sheet before it goes live. Undo proposes removing it again.">
+        {negNote ? <p className="text-sm text-amber-800">{negNote}</p> : <NegativesLog initial={negs} />}
+      </Card>
     </>
   );
 }
@@ -560,9 +575,10 @@ function Copy({ a, link, all }: { a: LmAnalysis; link: (p: Params) => string; al
           </div>
         ) : <Empty>No Low lines this month.</Empty>}
         <More shown={12} total={all ? 0 : C.adGroups.length} href={link({ all: '1' })} />
-        <p className="mt-4 rounded-lg bg-indigo-50 p-3 text-sm text-indigo-950">
-          <b>Next:</b> Claude-written replacements for Low lines, checked against LM’s approved offers and sent to the Approvals sheet, the same way as Quick. Add LM’s approved offers to switch this on.
-        </p>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-indigo-50 p-3 text-sm text-indigo-950">
+          <p>Claude writes 2–3 replacements for each Low line, using only LM’s approved offers. Picked ones go to the “Approvals” sheet; nothing changes until someone types Yes.</p>
+          <Link href="/google-gap/assets?b=lm" className="rounded-md bg-indigo-600 px-4 py-2 font-semibold text-white hover:bg-indigo-700">Rewrite Low lines with Claude →</Link>
+        </div>
       </Card>
 
       <Card title="Ad strength" sub="Google’s rating of each enabled responsive search ad with impressions (30 days). Poor ads usually have too few or too similar headlines.">

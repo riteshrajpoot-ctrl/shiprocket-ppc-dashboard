@@ -3,6 +3,7 @@ import { businessByKey } from '../../../../lib/stark/businesses';
 import { getGoogleSnapshot } from '../../../../lib/google';
 import { listOffers, usableOffers } from '../../../../lib/stark/offers';
 import { generateRewrites, saveRewrite } from '../../../../lib/stark/rewrite';
+import { generateLmRewrites } from '../../../../lib/stark/rewrite-lm';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -14,13 +15,13 @@ export async function POST(req: Request) {
   const b = businessByKey(body?.b).key;
   const campaign = String(body?.campaign || ''), adGroup = String(body?.adGroup || '');
   if (!campaign || !adGroup) return NextResponse.json({ error: 'Missing campaign or ad group' }, { status: 400 });
-  if (b !== 'quick') return NextResponse.json({ error: 'Google data is connected for Shiprocket Quick only so far' }, { status: 400 });
   try {
     const snap = await getGoogleSnapshot(b);
     if (!snap) return NextResponse.json({ error: 'No Google data yet' }, { status: 400 });
     const offers = usableOffers(await listOffers(b));
     if (!offers.length) return NextResponse.json({ error: 'Add your approved offers first, so Claude knows which prices and claims it may use.' }, { status: 400 });
-    const result = await generateRewrites(snap.tabs, campaign, adGroup, offers);
+    // LM: Search ads, rated by STARK. Quick: App ads, rated by Google.
+    const result = b === 'lm' ? await generateLmRewrites(snap.tabs, campaign, adGroup, offers) : await generateRewrites(snap.tabs, campaign, adGroup, offers);
     await saveRewrite(b, result);
     return NextResponse.json(result);
   } catch (e) {
