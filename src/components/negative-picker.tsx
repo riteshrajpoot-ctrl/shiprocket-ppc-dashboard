@@ -3,7 +3,8 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 
-export type NegRow = { campaign: string; adGroup?: string; text: string; matchType: 'EXACT' | 'PHRASE'; cost: number; signups: number; reason: string; detail?: string };
+// cost and signups are over `days`; recentCost is the last 30 days (is it still spending?).
+export type NegRow = { campaign: string; adGroup?: string; text: string; matchType: 'EXACT' | 'PHRASE'; cost: number; signups: number; clicks?: number; recentCost?: number; reason: string; detail?: string };
 
 const inr = (v: number) => '₹' + Math.round(v).toLocaleString('en-IN');
 const fmt = (r: NegRow) => (r.matchType === 'EXACT' ? `[${r.text}]` : `"${r.text}"`);
@@ -11,8 +12,8 @@ const rowKey = (r: NegRow) => `${r.campaign}|${r.adGroup || ''}|${r.text}|${r.ma
 
 // Pick search terms to block, then send them for approval. Nothing changes in Google Ads until someone types Yes
 // in the "Approvals" sheet; the "STARK apply" script then adds them as negatives in that campaign.
-export default function NegativePicker({ business, rows, proposed, cap = 25 }: {
-  business: string; rows: NegRow[]; proposed: Record<string, string>; cap?: number;
+export default function NegativePicker({ business, rows, proposed, cap = 25, days = 90 }: {
+  business: string; rows: NegRow[]; proposed: Record<string, string>; cap?: number; days?: number;
 }) {
   const [picked, setPicked] = useState<Record<string, boolean>>({});
   const [showAll, setShowAll] = useState(false);
@@ -44,7 +45,7 @@ export default function NegativePicker({ business, rows, proposed, cap = 25 }: {
     try {
       const res = await fetch('/api/stark/negatives', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ b: business, by, negatives: chosen.map((r) => ({ campaign: r.campaign, adGroup: r.adGroup || '', text: r.text, matchType: r.matchType, reason: r.reason, cost: r.cost })) }),
+        body: JSON.stringify({ b: business, by, negatives: chosen.map((r) => ({ campaign: r.campaign, adGroup: r.adGroup || '', text: r.text, matchType: r.matchType, reason: r.reason, cost: r.cost, costDays: days })) }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Could not send the negatives');
@@ -62,7 +63,7 @@ export default function NegativePicker({ business, rows, proposed, cap = 25 }: {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2">
-        <p className="text-sm text-slate-700"><b>{chosen.length}</b> picked{chosen.length ? ` · ${inr(chosenCost)} in 30 days` : ''}</p>
+        <p className="text-sm text-slate-700"><b>{chosen.length}</b> picked{chosen.length ? ` · ${inr(chosenCost)} in ${days} days (about ${inr((chosenCost * 7) / days)} a week)` : ''}</p>
         <div className="flex flex-wrap gap-2">
           <button type="button" onClick={toggleAll} disabled={!open.length} className="min-h-[36px] rounded-md border border-slate-300 bg-white px-3 text-sm font-semibold disabled:opacity-40">
             {open.length && open.every((r) => picked[rowKey(r)]) ? 'Clear' : `Select all ${open.length}`}
@@ -95,8 +96,10 @@ export default function NegativePicker({ business, rows, proposed, cap = 25 }: {
               <th scope="col" className="w-8 px-2 py-2"><span className="sr-only">Pick</span></th>
               <th scope="col" className="px-2 py-2 font-semibold">Negative</th>
               <th scope="col" className="px-2 py-2 font-semibold">Campaign</th>
-              <th scope="col" className="px-2 py-2 text-right font-semibold">Cost (30d)</th>
-              <th scope="col" className="px-2 py-2 text-right font-semibold">Sign-ups</th>
+              <th scope="col" className="px-2 py-2 text-right font-semibold">Cost ({days}d)</th>
+              <th scope="col" className="px-2 py-2 text-right font-semibold">Clicks ({days}d)</th>
+              <th scope="col" className="px-2 py-2 text-right font-semibold">Sign-ups ({days}d)</th>
+              <th scope="col" className="px-2 py-2 text-right font-semibold">Cost (last 30d)</th>
               <th scope="col" className="px-2 py-2 font-semibold">Why</th>
             </tr>
           </thead>
@@ -117,7 +120,9 @@ export default function NegativePicker({ business, rows, proposed, cap = 25 }: {
                   </td>
                   <td className="px-2 py-2 align-top text-xs text-slate-600">{r.campaign}{r.adGroup ? <><br />{r.adGroup}</> : null}</td>
                   <td className="px-2 py-2 text-right align-top">{inr(r.cost)}</td>
+                  <td className="px-2 py-2 text-right align-top">{r.clicks === undefined ? '—' : Math.round(r.clicks).toLocaleString('en-IN')}</td>
                   <td className="px-2 py-2 text-right align-top">{Math.round(r.signups)}</td>
+                  <td className="px-2 py-2 text-right align-top">{r.recentCost === undefined ? '—' : inr(r.recentCost)}</td>
                   <td className="px-2 py-2 align-top text-xs text-slate-600">{r.reason}</td>
                 </tr>
               );

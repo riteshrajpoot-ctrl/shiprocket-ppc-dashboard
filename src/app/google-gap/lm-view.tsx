@@ -6,6 +6,7 @@ import CopyButton from '../../components/copy-button';
 import NegativePicker, { type NegRow } from '../../components/negative-picker';
 import NegativesLog from '../../components/negatives-log';
 import { listNegatives, cleanKeyword, type NegativeChange } from '../../lib/stark/negatives';
+import LmImpactView, { loadLmImpact } from './lm-impact-view';
 import type { Business } from '../../lib/stark/businesses';
 import { getGoogleSnapshot } from '../../lib/google';
 import { analyzeLm, LM_RULES, LM_SIGNUP_ACTION, type LmAnalysis, type SectionKey, type Group, type CampaignVerdict } from '../../lib/google/lm';
@@ -16,6 +17,7 @@ type Params = { s?: string; c?: string; k?: string; g?: string; all?: string };
 
 const SECTIONS: { key: SectionKey; label: string; hint: string }[] = [
   { key: 'overview', label: 'Overview', hint: 'Money at stake and the fix list' },
+  { key: 'impact', label: 'Impact', hint: 'What approved changes saved' },
   { key: 'campaigns', label: 'Campaigns & ad groups', hint: 'Each campaign against its own group' },
   { key: 'keywords', label: 'Keywords & search terms', hint: 'Wasted, irrelevant, missed winners' },
   { key: 'copy', label: 'Ad copy', hint: 'Best and Low lines per ad group' },
@@ -139,6 +141,7 @@ export default async function LmGoogleView({ business, searchParams }: { busines
   if (section === 'keywords') {
     try { negs = await listNegatives('lm'); } catch (e) { negNote = (e as Error).message; }
   }
+  const impact = section === 'impact' ? await loadLmImpact() : null;
   const all = searchParams.all === '1';
   const link = (p: Params) => {
     const q = new URLSearchParams({ b: 'lm' });
@@ -157,7 +160,7 @@ export default async function LmGoogleView({ business, searchParams }: { busines
               <p className="text-xs font-semibold uppercase tracking-widest text-indigo-600">Google · Search intelligence</p>
               <h1 className="mt-1 text-2xl font-bold tracking-tight lg:text-3xl">Where Shiprocket LM’s search money works, and where it leaks</h1>
               <p className="mt-1 text-sm text-slate-600">
-                Google Ads {business.googleCustomerId} · campaigns {day(a.range.start)}–{day(a.range.end)} vs the week before · keywords, search terms and copy: last 30 days · sign-ups = “{signupAction}” · script run {ist(snap.generatedAt || snap.receivedAt)}
+                Google Ads {business.googleCustomerId} · campaigns {day(a.range.start)}–{day(a.range.end)} vs the week before · search terms: last {a.range.termDays} days · keywords and copy: last 30 days · sign-ups = “{signupAction}” · script run {ist(snap.generatedAt || snap.receivedAt)}
               </p>
             </div>
             <div className="flex max-w-md flex-wrap justify-end gap-1.5">
@@ -188,6 +191,7 @@ export default async function LmGoogleView({ business, searchParams }: { busines
           <main className="flex min-w-0 flex-1 flex-col gap-6">
             <StaleBanner receivedAt={snap.receivedAt} script="Stark-LM-google-ads" />
             {section === 'overview' && <Overview a={a} />}
+            {section === 'impact' && impact && <LmImpactView impact={impact.impact} note={impact.note} />}
             {section === 'campaigns' && <Campaigns a={a} params={searchParams} link={link} />}
             {section === 'keywords' && <Keywords a={a} params={searchParams} link={link} all={all} negs={negs} negNote={negNote} />}
             {section === 'copy' && <Copy a={a} link={link} all={all} />}
@@ -333,12 +337,14 @@ function Keywords({ a, params, link, all, negs, negNote }: { a: LmAnalysis; para
     proposed[`${nc.campaign}|${nc.adGroup}|${nc.text}|${nc.matchType}`.toLowerCase()] = nc.status === 'applied' ? 'Added' : 'Sent for approval';
   });
   const termRow = (x: LmAnalysis['terms']['wasted'][number], reason: string): NegRow => ({
-    campaign: x.campaign, text: cleanKeyword(x.term), matchType: 'EXACT', cost: x.cost, signups: x.signups, reason,
+    campaign: x.campaign, text: cleanKeyword(x.term), matchType: 'EXACT', cost: x.cost, signups: x.signups, clicks: x.clicks,
+    recentCost: a.range.hasRecent ? x.recentCost : undefined, reason,
     detail: `matched “${x.keyword}” (${x.matchType.toLowerCase()}) in ${x.adGroup}`,
   });
   const k = KW_TABS.find((x) => x.key === params.k) ? (params.k as string) : 'wasted';
   const cap = (n: number) => (all ? n : Math.min(n, 25));
   const T = a.terms, K = a.keywords;
+  const D = a.range.termDays;
   const tabCount: Record<string, number> = {
     wasted: T.wasted.length, words: T.words.length, intent: T.intents.reduce((z, i) => z + i.terms.length, 0), winners: T.winners.length,
     quality: K.notRelevant.length + K.lowQuality.length, dupes: K.duplicates.length, priority: K.priority.length,
@@ -352,14 +358,14 @@ function Keywords({ a, params, link, all, negs, negNote }: { a: LmAnalysis; para
           </Link>
         ))}
       </div>
-      <p className="text-xs text-slate-500">Last 30 days · enabled campaigns and ad groups · {num(T.covered)} search terms covering {inr(T.termSpend)} (the script sends the top searches by spend) · {num(K.count)} keywords.</p>
+      <p className="text-xs text-slate-500">Search terms: last {D} days{a.range.hasRecent ? ', with the last 30 days alongside' : ''} · keywords: last 30 days · enabled campaigns and ad groups · {num(T.covered)} search terms covering {inr(T.termSpend)} (the script sends the top searches by spend) · {num(K.count)} keywords.</p>
 
       {k === 'wasted' && (
         <Card title="Search terms that cost money and brought no sign-ups"
-          sub={`At least ${inr(LM_RULES.termMinWaste)} and ${LM_RULES.termWasteRatio}× their campaign’s cost per sign-up, with zero sign-ups. Terms already added as negatives are left out. Total ${inr(T.wastedCost)}.`}
+          sub={`Over ${D} days: ${LM_RULES.termMinClicks}+ clicks, at least ${inr(LM_RULES.termMinWaste)} and ${LM_RULES.termWasteRatio}× their campaign’s cost per sign-up, zero sign-ups${a.range.hasRecent ? ', and still spending in the last 30 days' : ''}. Terms already added as negatives are left out. Total ${inr(T.wastedCost)} (about ${inr((T.wastedCost * 7) / D)} a week).`}
           right={T.wasted.length ? <CopyButton label="Copy as [exact] negatives" text={T.wasted.map((x) => `[${x.term}]`).join('\n')} note="Review, then paste into the campaign's negative keywords" /> : null}>
           {T.wasted.length ? (
-            <NegativePicker business="lm" proposed={proposed} cap={all ? 1000 : 25}
+            <NegativePicker business="lm" proposed={proposed} cap={all ? 1000 : 25} days={D}
               rows={T.wasted.filter((x) => searchCamp(x.campaign)).map((x) => termRow(x, `${/shiprocket|ship rocket/.test(x.term) ? 'Brand search, likely existing users. ' : ''}No sign-ups · campaign ${cps(x.campaignCps)} per sign-up`))} />
           ) : <Empty>No search term crosses the line this month.</Empty>}
         </Card>
@@ -367,7 +373,7 @@ function Keywords({ a, params, link, all, negs, negNote }: { a: LmAnalysis; para
 
       {k === 'words' && (
         <Card title="Words that keep costing money across many searches"
-          sub={`One- and two-word parts of search terms, ${inr(LM_RULES.wordMinCost)}+ across ${LM_RULES.wordMinTerms}+ searches, bringing less than half the sign-ups their campaigns normally would. Brand words (shiprocket) are left out. Block the clearly irrelevant ones as phrase negatives.`}>
+          sub={`One- and two-word parts of search terms over ${D} days, ${inr(LM_RULES.wordMinCost)}+ across ${LM_RULES.wordMinTerms}+ searches, bringing less than half the sign-ups their campaigns normally would. Brand words (shiprocket) are left out. Block the clearly irrelevant ones as phrase negatives.`}>
           {T.words.length ? (
             <Table head={['Word', 'Cost', 'Searches', 'Sign-ups', 'Cost/sign-up', 'Normal for these campaigns', 'Examples']} numFrom={1}>
               {T.words.slice(0, cap(T.words.length)).map((w) => (
@@ -387,7 +393,7 @@ function Keywords({ a, params, link, all, negs, negNote }: { a: LmAnalysis; para
             <div className="mt-5 border-t border-slate-200 pt-4">
               <p className="mb-2 text-sm font-semibold">Block a word as a phrase negative, campaign by campaign</p>
               <p className="mb-3 text-xs text-slate-600">A phrase negative blocks <b>every</b> search containing the word in that campaign, including ones that bring sign-ups elsewhere. Pick only the clearly irrelevant ones.</p>
-              <NegativePicker business="lm" proposed={proposed} cap={all ? 1000 : 20}
+              <NegativePicker business="lm" proposed={proposed} cap={all ? 1000 : 20} days={D}
                 rows={T.words.reduce((rows: NegRow[], w) => rows.concat(w.campaigns.filter((c) => c.cost >= LM_RULES.termMinWaste && searchCamp(c.name)).map((c) => ({
                   campaign: c.name, text: cleanKeyword(w.word), matchType: 'PHRASE' as const, cost: c.cost, signups: c.signups,
                   reason: `“${w.word}”: ${cps(w.cps)} per sign-up overall vs ${cps(w.expectedCps)} normal`, detail: w.examples.slice(0, 2).join(' · '),
@@ -403,7 +409,7 @@ function Keywords({ a, params, link, all, negs, negNote }: { a: LmAnalysis; para
           {T.intents.length ? T.intents.map((it) => (
             <Card key={it.name} title={it.name} sub={`${it.why} ${num(it.terms.length)} searches · ${inr(it.cost)} · ${num(it.signups)} sign-ups · ${cps(it.cps)} per sign-up (all web: ${cps(a.totals.cps)}).`}
               right={<CopyButton label="Copy as [exact] negatives" text={it.terms.filter((x) => x.signups < 0.5).map((x) => `[${x.term}]`).join('\n')} note="Only the searches with no sign-ups" />}>
-              <NegativePicker business="lm" proposed={proposed} cap={10}
+              <NegativePicker business="lm" proposed={proposed} cap={10} days={D}
                 rows={it.terms.filter((x) => searchCamp(x.campaign) && x.signups < 0.5).map((x) => termRow(x, it.name))} />
               {it.terms.some((x) => x.signups >= 0.5) ? <p className="mt-2 text-xs text-slate-500">{it.terms.filter((x) => x.signups >= 0.5).length} searches in this group brought sign-ups, so they aren’t offered as negatives.</p> : null}
             </Card>
@@ -413,7 +419,7 @@ function Keywords({ a, params, link, all, negs, negNote }: { a: LmAnalysis; para
 
       {k === 'winners' && (
         <Card title="Missed winners: converting searches that aren’t keywords yet"
-          sub={`${LM_RULES.winnerMinSignups}+ sign-ups in 30 days, at or below their campaign’s cost per sign-up, and not a keyword anywhere in the account. Adding them as exact keywords gives you control over bids and copy.`}
+          sub={`${LM_RULES.winnerMinSignups}+ sign-ups in ${D} days, at or below their campaign’s cost per sign-up, and not a keyword anywhere in the account. Adding them as exact keywords gives you control over bids and copy.`}
           right={T.winners.length ? <CopyButton label="Copy as [exact] keywords" text={T.winners.map((w) => `[${w.term}]`).join('\n')} /> : null}>
           {T.winners.length ? (
             <>
@@ -631,7 +637,7 @@ function Competitors({ a }: { a: LmAnalysis }) {
         ) : null}
       </Card>
 
-      <Card title="Competitor searches you already pay for" sub="Search terms (30 days) that name a competitor, across all campaigns. Most run in non-competitor campaigns; their cost per sign-up shows whether a dedicated competitor campaign is worth it.">
+      <Card title="Competitor searches you already pay for" sub={`Search terms (last ${a.range.termDays} days) that name a competitor, across all campaigns. Most run in non-competitor campaigns; their cost per sign-up shows whether a dedicated competitor campaign is worth it.`}>
         {C.searches.length ? (
           <Table head={['Competitor', 'Cost', 'Sign-ups', 'Cost/sign-up', 'In competitor campaign', 'In other campaigns']}>
             {C.searches.map((s) => (

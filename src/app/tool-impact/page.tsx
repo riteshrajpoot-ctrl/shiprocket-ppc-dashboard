@@ -9,6 +9,7 @@ import {
   type Impact, type MeasureCtx, type StoredRec,
 } from '../../lib/stark/actions';
 import { detectChanges, type DetectedChange } from '../../lib/stark/detect';
+import LmImpactView, { loadLmImpact } from '../google-gap/lm-impact-view';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -49,6 +50,9 @@ export default async function ToolImpactPage({ searchParams }: { searchParams: {
   } catch (e) {
     notes.push(`Action tracking unavailable: ${(e as Error).message}`);
   }
+
+  // LM: savings and before/after of the negatives and ad lines approved through STARK.
+  const lmImpact = business.key === 'lm' ? await loadLmImpact() : null;
 
   const unit = (r: StoredRec) => (r.metric === 'google_fo' ? 'first orders' : r.metric === 'google_orders' ? 'orders' : r.metric === 'meta_results' ? business.result.many : '');
   const st = (r: StoredRec) => (statuses[r.id] ? statuses[r.id].status : 'not');
@@ -104,6 +108,8 @@ export default async function ToolImpactPage({ searchParams }: { searchParams: {
         </header>
 
         <StaleBanner receivedAt={googleReceived} />
+
+        {lmImpact ? <LmImpactView impact={lmImpact.impact} note={lmImpact.note} compact /> : null}
 
         <section className="flex flex-col gap-4">
           <p className="max-w-4xl text-lg leading-relaxed">

@@ -14,10 +14,11 @@ export const LM_RULES = {
   costlyMinSpend: 5000,
   scaleRatio: 0.85,         // cheaper than 85% of its group's cost per sign-up …
   scaleLostBudget: 0.1,     // … and losing 10%+ of searches to budget: give it more
-  termMinWaste: 300,        // a search term needs at least ₹300 (30 days) with no sign-ups to be called wasted
+  termMinWaste: 500,        // a search term needs at least ₹500 (90 days) with no sign-ups to be called wasted …
+  termMinClicks: 15,        // … at least 15 clicks (enough evidence that it doesn't convert), and still spending in the last 30 days
   termWasteRatio: 1.5,      // … and at least 1.5× its campaign's cost per sign-up
-  winnerMinSignups: 3,      // a search term with 3+ sign-ups that isn't a keyword yet is a missed winner
-  wordMinCost: 1500,        // a word across many searches: flagged at ₹1,500+ (30 days) …
+  winnerMinSignups: 5,      // a search term with 5+ sign-ups (90 days) that isn't a keyword yet is a missed winner
+  wordMinCost: 3000,        // a word across many searches: flagged at ₹3,000+ (90 days) …
   wordMinTerms: 3,          // … in 3+ different searches …
   wordCostlyRatio: 2,       // … with no sign-ups or 2× the group's cost per sign-up
   keywordMinCost: 1000,     // keywords with a quality problem are listed from ₹1,000 (30 days)
@@ -88,7 +89,7 @@ export type LmCampaign = {
   verdict: CampaignVerdict; why: string; otherConversions: { action: string; conversions: number }[];
 };
 export type LmAdGroup = { campaign: string; name: string; spend: number; signups: number; cps: number | null; verdict: 'Best' | 'Keep' | 'Costly' | 'No sign-ups' | 'Too early'; why: string };
-export type LmTerm = { campaign: string; adGroup: string; term: string; keyword: string; matchType: string; cost: number; clicks: number; signups: number; cps: number | null; campaignCps: number | null };
+export type LmTerm = { campaign: string; adGroup: string; term: string; keyword: string; matchType: string; cost: number; clicks: number; signups: number; cps: number | null; campaignCps: number | null; recentCost: number; recentClicks: number };
 export type LmWord = { word: string; cost: number; signups: number; cps: number | null; expectedCps: number | null; terms: number; examples: string[]; campaigns: { name: string; cost: number; signups: number }[] };
 export type LmIntent = { name: string; why: string; cost: number; signups: number; cps: number | null; terms: LmTerm[] };
 export type LmWinner = { term: string; campaign: string; adGroup: string; signups: number; cost: number; cps: number | null; campaignCps: number | null; matchedKeyword: string };
@@ -107,10 +108,10 @@ export type LmShare = { group: Group; spend: number; impressionShare: number | n
 export type LmMove = { from: string; to: string; amount: number; fromCps: number | null; toCps: number | null; extraSignups: number };
 export type LmFix = { section: SectionKey; title: string; detail: string; perWeek: number; kind: 'save' | 'grow' | 'fix' };
 export type LmCheck = { title: string; status: 'ok' | 'warn' | 'bad'; detail: string; rows?: { label: string; value: string }[] };
-export type SectionKey = 'overview' | 'campaigns' | 'keywords' | 'copy' | 'competitors' | 'budget' | 'tracking';
+export type SectionKey = 'overview' | 'impact' | 'campaigns' | 'keywords' | 'copy' | 'competitors' | 'budget' | 'tracking';
 
 export type LmAnalysis = {
-  range: { start: string; end: string; prevStart: string; prevEnd: string; detailDays: number };
+  range: { start: string; end: string; prevStart: string; prevEnd: string; detailDays: number; termDays: number; hasRecent: boolean };
   totals: { spend: number; signups: number; cps: number | null; prevSpend: number; prevSignups: number; prevCps: number | null; appSpend: number };
   mix: { group: Group; spend: number; share: number; signups: number; cps: number | null; campaigns: number }[];
   campaigns: LmCampaign[];
@@ -304,21 +305,33 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION): 
   });
   Object.keys(adGroups).forEach((k) => adGroups[k].sort((x, y) => y.spend - x.spend));
 
-  // ----- search terms (30 days) -----
+  // ----- search terms (90 days; older snapshots: 30) -----
+  // Newer scripts send 90 days in search_terms_90d plus a slim last-30-days tab (search_terms_30d) for 'still spending'.
+  const has90 = (tabs['search_terms_90d'] || []).length > 0;
+  const termDays = has90 ? 90 : 30;
+  const termTab = has90 ? 'search_terms_90d' : 'search_terms_30d';
+  const termConvTab = has90 ? 'search_term_conversions_90d' : 'search_term_conversions_30d';
   const termAcc: Record<string, LmTerm> = {};
-  t('search_terms_30d').forEach((r) => {
+  t(termTab).forEach((r) => {
     if (low(r.added_or_excluded) === 'excluded') return; // already blocked
     const k = key(r.campaign, r.ad_group, low(r.search_term));
-    const x = termAcc[k] || (termAcc[k] = { campaign: s(r.campaign), adGroup: s(r.ad_group), term: low(r.search_term), keyword: s(r.matched_keyword), matchType: s(r.keyword_match_type), cost: 0, clicks: 0, signups: 0, cps: null, campaignCps: null });
+    const x = termAcc[k] || (termAcc[k] = { campaign: s(r.campaign), adGroup: s(r.ad_group), term: low(r.search_term), keyword: s(r.matched_keyword), matchType: s(r.keyword_match_type), cost: 0, clicks: 0, signups: 0, cps: null, campaignCps: null, recentCost: 0, recentClicks: 0 });
     x.cost += n(r.cost); x.clicks += n(r.clicks);
   });
-  t('search_term_conversions_30d').forEach((r) => {
+  t(termConvTab).forEach((r) => {
     if (!isSignup(r.conversion_action)) return;
     const x = termAcc[key(r.campaign, r.ad_group, low(r.search_term))];
     if (x) x.signups += n(r.conversions);
   });
   const terms = Object.keys(termAcc).map((k) => termAcc[k]);
-  // Campaign cost per sign-up over the same 30 days, from the search terms themselves.
+  // Last 30 days per term: from the slim tab with 90-day data, otherwise the window is already 30 days.
+  if (has90) {
+    t('search_terms_30d').forEach((r) => {
+      const x = termAcc[key(r.campaign, r.ad_group, low(r.search_term))];
+      if (x) { x.recentCost += n(r.cost); x.recentClicks += n(r.clicks); }
+    });
+  } else terms.forEach((x) => { x.recentCost = x.cost; x.recentClicks = x.clicks; });
+  // Campaign cost per sign-up over the same window, from the search terms themselves.
   const camp30: Record<string, { cost: number; signups: number }> = {};
   terms.forEach((x) => { const c = camp30[x.campaign] || (camp30[x.campaign] = { cost: 0, signups: 0 }); c.cost += x.cost; c.signups += x.signups; });
   terms.forEach((x) => { x.cps = safeDiv(x.cost, x.signups); const c = camp30[x.campaign]; x.campaignCps = c ? safeDiv(c.cost, c.signups) : null; });
@@ -332,7 +345,9 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION): 
   t('negative_lists').forEach((r) => { (listCamps[s(r.list)] || []).forEach((c) => { negs[key(c, low(r.text))] = true; }); });
   const blocked = (x: LmTerm) => !!negs[key(x.campaign, x.term)];
 
-  const wasted = terms.filter((x) => !blocked(x) && x.signups < 0.5 && x.cost >= Math.max(R.termMinWaste, R.termWasteRatio * (x.campaignCps || 0)))
+  // Enough evidence: clicks, spend well above the campaign's cost per sign-up, zero sign-ups in the whole window, still spending now.
+  const wasted = terms.filter((x) => !blocked(x) && x.signups < 0.5 && x.clicks >= R.termMinClicks && x.recentCost > 0
+    && x.cost >= Math.max(R.termMinWaste, R.termWasteRatio * (x.campaignCps || 0)))
     .sort((a, b) => b.cost - a.cost);
   const wastedCost = wasted.reduce((z, x) => z + x.cost, 0);
 
@@ -581,14 +596,15 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION): 
   // ----- fix list (₹ per week, biggest first) -----
   const fixes: LmFix[] = [];
   const wk = 7 / 30;
+  const wkT = 7 / termDays;
   webCampaigns.filter((c) => c.verdict === 'Cut').forEach((c) => fixes.push({ section: 'campaigns', kind: 'save', perWeek: c.spend, title: `Cut ${c.name}`, detail: c.why }));
   webCampaigns.filter((c) => c.verdict === 'Costly').forEach((c) => fixes.push({ section: 'campaigns', kind: 'save', perWeek: Math.max(0, c.spend - c.signups * (c.groupCps || 0)), title: `Fix or trim ${c.name}`, detail: c.why }));
   wrongGoal.forEach((c) => fixes.push({ section: 'tracking', kind: 'fix', perWeek: 0, title: `Check the conversion goal of ${c.name}`, detail: `₹${Math.round(c.spend).toLocaleString('en-IN')} this week. ${c.why}` }));
-  if (wasted.length) fixes.push({ section: 'keywords', kind: 'save', perWeek: wastedCost * wk, title: `Block ${wasted.length} search terms with no sign-ups`, detail: `₹${Math.round(wastedCost).toLocaleString('en-IN')} in 30 days, each costing well over its campaign’s cost per sign-up.` });
-  intents.filter((i) => i.name !== 'Rate calculator (mostly existing users)' && (i.cps === null || i.cps > 2 * (totals.cps || 0))).forEach((i) => fixes.push({ section: 'keywords', kind: 'save', perWeek: i.cost * wk, title: `Block “${i.name}” searches`, detail: `${i.terms.length} searches, ₹${Math.round(i.cost).toLocaleString('en-IN')} in 30 days, ${Math.round(i.signups)} sign-ups.` }));
+  if (wasted.length) fixes.push({ section: 'keywords', kind: 'save', perWeek: wastedCost * wkT, title: `Block ${wasted.length} search terms with no sign-ups`, detail: `₹${Math.round(wastedCost).toLocaleString('en-IN')} in ${termDays} days, ${R.termMinClicks}+ clicks each, no sign-ups, still spending.` });
+  intents.filter((i) => i.name !== 'Rate calculator (mostly existing users)' && (i.cps === null || i.cps > 2 * (totals.cps || 0))).forEach((i) => fixes.push({ section: 'keywords', kind: 'save', perWeek: i.cost * wkT, title: `Block “${i.name}” searches`, detail: `${i.terms.length} searches, ₹${Math.round(i.cost).toLocaleString('en-IN')} in ${termDays} days, ${Math.round(i.signups)} sign-ups.` }));
   const dupExcess = duplicates.reduce((z, d) => z + d.excess, 0);
   if (dupExcess > 0) fixes.push({ section: 'keywords', kind: 'save', perWeek: dupExcess * wk, title: `Stop ${duplicates.length} keywords competing across campaigns`, detail: `The same keyword runs in several campaigns at very different costs per sign-up: up to ₹${Math.round(dupExcess).toLocaleString('en-IN')} extra paid in 30 days.` });
-  if (winners.length) fixes.push({ section: 'keywords', kind: 'grow', perWeek: 0, title: `Add ${winners.length} converting searches as keywords`, detail: `${Math.round(winners.reduce((z, w) => z + w.signups, 0))} sign-ups in 30 days came from searches that aren’t keywords yet.` });
+  if (winners.length) fixes.push({ section: 'keywords', kind: 'grow', perWeek: 0, title: `Add ${winners.length} converting searches as keywords`, detail: `${Math.round(winners.reduce((z, w) => z + w.signups, 0))} sign-ups in ${termDays} days came from searches that aren’t keywords yet.` });
   brandCapped.forEach((c) => fixes.push({ section: 'budget', kind: 'grow', perWeek: 0, title: `Give ${c.name} more budget`, detail: `Your cheapest sign-ups, but ${Math.round((c.lostBudget || 0) * 100)}% of brand searches don’t show an ad because of budget.` }));
   if (copyGroups.length) fixes.push({ section: 'copy', kind: 'fix', perWeek: 0, title: `Replace ${counts.Low} Low ad lines`, detail: `${copyGroups.length} ad groups have lines that bring far fewer sign-ups than the rest.` });
   if (notRelevant.length) fixes.push({ section: 'keywords', kind: 'fix', perWeek: 0, title: `${notRelevant.length} keywords don’t match their ad copy`, detail: 'Ad relevance is below average: move them to a better ad group or add them to the ad copy.' });
@@ -597,6 +613,7 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION): 
 
   const counts2: Record<SectionKey, number> = {
     overview: fixes.length,
+    impact: 0,
     campaigns: campaigns.filter((c) => c.verdict === 'Cut' || c.verdict === 'Costly' || c.verdict === 'Check tracking').length,
     keywords: wasted.length + intents.reduce((z, i) => z + i.terms.length, 0) + winners.length + lowQuality.length + duplicates.length,
     copy: counts.Low + weakAds.filter((a) => a.strength === 'POOR').length,
@@ -606,7 +623,7 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION): 
   };
 
   return {
-    range: { start, end, prevStart, prevEnd, detailDays: 30 },
+    range: { start, end, prevStart, prevEnd, detailDays: 30, termDays, hasRecent: has90 },
     totals, mix, campaigns, adGroups,
     terms: { wasted, wastedCost, words: wordsOut.slice(0, 40), intents, winners, covered: terms.length, termSpend },
     keywords: { lowQuality, notRelevant, noSignups, duplicates, priority, count: keywords.length, spend: kwSpend },

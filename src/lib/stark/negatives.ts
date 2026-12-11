@@ -8,10 +8,11 @@ import type { ChangeStatus } from './changes';
 export type MatchType = 'EXACT' | 'PHRASE';
 export type NegativeChange = {
   id: number; business: BusinessKey; campaign: string; adGroup: string; text: string; matchType: MatchType;
-  op: 'add' | 'remove'; reason: string; cost: number; pickedBy: string; createdAt: string;
+  op: 'add' | 'remove'; reason: string; cost: number; costDays: number; pickedBy: string; createdAt: string;
   status: ChangeStatus; message: string; appliedAt: string | null; undoOf: number | null;
 };
-export type NegativeInput = { campaign: string; adGroup?: string; text: string; matchType: MatchType; reason?: string; cost?: number };
+// cost = what the search cost over costDays before it was proposed (the baseline for measuring savings).
+export type NegativeInput = { campaign: string; adGroup?: string; text: string; matchType: MatchType; reason?: string; cost?: number; costDays?: number };
 
 function db() {
   if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is missing in Vercel');
@@ -25,11 +26,12 @@ async function ensure(sql: any) {
     text text NOT NULL, match_type text NOT NULL, op text NOT NULL DEFAULT 'add', reason text, cost numeric,
     picked_by text, created_at timestamptz NOT NULL DEFAULT now(), status text NOT NULL DEFAULT 'queued',
     message text, applied_at timestamptz, undo_of bigint)`;
+  await sql`ALTER TABLE stark_negative_changes ADD COLUMN IF NOT EXISTS cost_days integer NOT NULL DEFAULT 30`;
   ready = true;
 }
 const toNeg = (r: any): NegativeChange => ({
   id: Number(r.id), business: r.business, campaign: r.campaign, adGroup: r.ad_group || '', text: r.text, matchType: r.match_type,
-  op: r.op === 'remove' ? 'remove' : 'add', reason: r.reason || '', cost: Number(r.cost) || 0, pickedBy: r.picked_by || '',
+  op: r.op === 'remove' ? 'remove' : 'add', reason: r.reason || '', cost: Number(r.cost) || 0, costDays: Number(r.cost_days) || 30, pickedBy: r.picked_by || '',
   createdAt: new Date(r.created_at).toISOString(), status: r.status, message: r.message || '',
   appliedAt: r.applied_at ? new Date(r.applied_at).toISOString() : null, undoOf: r.undo_of ? Number(r.undo_of) : null,
 });
@@ -54,8 +56,9 @@ export async function queueNegatives(business: BusinessKey, list: NegativeInput[
     const dup = (await sql`SELECT id FROM stark_negative_changes WHERE business = ${business} AND campaign = ${campaign} AND ad_group = ${adGroup}
       AND text = ${text} AND match_type = ${match} AND op = 'add' AND status IN ('queued', 'awaiting', 'preview', 'applied')`) as any[];
     if (dup.length) continue;
-    const rows = (await sql`INSERT INTO stark_negative_changes (business, campaign, ad_group, text, match_type, reason, cost, picked_by)
-      VALUES (${business}, ${campaign}, ${adGroup}, ${text}, ${match}, ${String(x.reason || '').slice(0, 200)}, ${Number(x.cost) || 0}, ${by}) RETURNING *`) as any[];
+    const days = Math.min(365, Math.max(1, Math.round(Number(x.costDays) || 30)));
+    const rows = (await sql`INSERT INTO stark_negative_changes (business, campaign, ad_group, text, match_type, reason, cost, cost_days, picked_by)
+      VALUES (${business}, ${campaign}, ${adGroup}, ${text}, ${match}, ${String(x.reason || '').slice(0, 200)}, ${Number(x.cost) || 0}, ${days}, ${by}) RETURNING *`) as any[];
     out.push(toNeg(rows[0]));
   }
   return out;
