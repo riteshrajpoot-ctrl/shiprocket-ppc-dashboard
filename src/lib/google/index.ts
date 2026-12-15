@@ -10,7 +10,7 @@ export type GoogleSnapshot = {
   tabs: Record<string, Record<string, string | number>[]>;
 };
 
-function toObjects(rows: any[][]): Record<string, string | number>[] {
+export function toObjects(rows: any[][]): Record<string, string | number>[] {
   if (!Array.isArray(rows) || rows.length < 2) return [];
   const head = rows[0].map(String);
   return rows.slice(1).map((r) => {

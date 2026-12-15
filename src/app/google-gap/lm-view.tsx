@@ -7,6 +7,7 @@ import NegativePicker, { type NegRow } from '../../components/negative-picker';
 import NegativesLog from '../../components/negatives-log';
 import { listNegatives, cleanKeyword, type NegativeChange } from '../../lib/stark/negatives';
 import LmImpactView, { loadLmImpact } from './lm-impact-view';
+import LmSavingsView, { loadSavings } from './lm-savings-view';
 import IntentLabeler from '../../components/intent-labeler';
 import { getIntents } from '../../lib/stark/intents';
 import { ruleIntent, type TermIntent } from '../../lib/google/intent-rules';
@@ -16,7 +17,7 @@ import { analyzeLm, signupsCount, LM_RULES, LM_SIGNUP_ACTION, type LmAnalysis, t
 
 // STARK 2.0 · LM Google Search intelligence: one page, seven sections, picked from the left menu.
 
-type Params = { s?: string; c?: string; k?: string; g?: string; all?: string };
+type Params = { s?: string; c?: string; k?: string; g?: string; all?: string; p?: string; from?: string; to?: string; bf?: string; bt?: string; af?: string; at?: string; sc?: string };
 
 const SECTIONS: { key: SectionKey; label: string; hint: string }[] = [
   { key: 'overview', label: 'Overview', hint: 'Money at stake and the fix list' },
@@ -156,6 +157,7 @@ export default async function LmGoogleView({ business, searchParams }: { busines
     try { negs = await listNegatives('lm'); } catch (e) { negNote = (e as Error).message; }
   }
   const impact = section === 'impact' ? await loadLmImpact() : null;
+  const savings = section === 'impact' ? await loadSavings(searchParams) : null;
   const all = searchParams.all === '1';
   const link = (p: Params) => {
     const q = new URLSearchParams({ b: 'lm' });
@@ -205,6 +207,7 @@ export default async function LmGoogleView({ business, searchParams }: { busines
           <main className="flex min-w-0 flex-1 flex-col gap-6">
             <StaleBanner receivedAt={snap.receivedAt} script="Stark-LM-google-ads" />
             {section === 'overview' && <Overview a={a} />}
+            {section === 'impact' && savings && <LmSavingsView data={savings.data} note={savings.note} />}
             {section === 'impact' && impact && <LmImpactView impact={impact.impact} note={impact.note} />}
             {section === 'campaigns' && <Campaigns a={a} params={searchParams} link={link} />}
             {section === 'keywords' && <Keywords a={a} params={searchParams} link={link} all={all} negs={negs} negNote={negNote} labelStatus={data.labelStatus} />}

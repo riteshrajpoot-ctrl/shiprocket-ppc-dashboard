@@ -7,7 +7,8 @@ import { rateLmAssets, LM_SIGNUP_ACTION, type Tabs } from './lm';
 import type { NegativeChange } from '../stark/negatives';
 import type { AdChange } from '../stark/changes';
 
-export type Week = { spend: number; signups: number; cps: number | null };
+export type Week = { spend: number; signups: number; cps: number | null; impressions: number; clicks: number; ctr: number | null };
+export type LineStats = { impressions: number; clicks: number; conversions: number; ctr: number | null; signupsPer1000: number | null };
 export type NegImpact = {
   id: number; campaign: string; adGroup: string; text: string; matchType: string; appliedOn: string; by: string;
   baselineWeek: number; afterWeek: number | null; saved: number | null; state: 'measured' | 'measuring' | 'leaking' | 'undone'; daysLeft: number;
@@ -15,7 +16,7 @@ export type NegImpact = {
 export type CampImpact = { campaign: string; firstChange: string; negatives: number; copyChanges: number; before: Week | null; after: Week | null; daysLeft: number };
 export type CopyImpact = {
   id: number; campaign: string; adGroup: string; field: string; oldText: string; newText: string; appliedOn: string; by: string;
-  line: { impressions: number; conversions: number; ratio: number | null; rating: string } | null;
+  line: (LineStats & { ratio: number | null; rating: string }) | null; oldLine: LineStats | null;
   before: Week | null; after: Week | null; daysLeft: number; undo: boolean;
 };
 export type LmImpact = {
@@ -24,6 +25,7 @@ export type LmImpact = {
   totals: {
     negativesLive: number; measured: number; measuring: number; savedPerWeek: number; expectedPerWeek: number; measuringPerWeek: number; leakPerWeek: number;
     campaignsMeasured: number; before: Week; after: Week; copyLive: number; copyMeasured: number;
+    linesCompared: number; oldLines: LineStats; newLines: LineStats; adGroupsMeasured: number; agBefore: Week; agAfter: Week;
   };
 };
 
@@ -35,7 +37,8 @@ const addDays = (d: string, k: number) => new Date(Date.parse(d + 'T00:00:00Z') 
 const diffDays = (a: string, b: string) => Math.round((Date.parse(a + 'T00:00:00Z') - Date.parse(b + 'T00:00:00Z')) / DAY);
 // Changes are applied in India time; the date that counts is the IST calendar day.
 const istDay = (iso: string) => new Date(Date.parse(iso) + 5.5 * 3600000).toISOString().slice(0, 10);
-const week = (spend: number, signups: number): Week => ({ spend, signups, cps: signups > 0 ? spend / signups : null });
+const week = (spend: number, signups: number, impressions = 0, clicks = 0): Week => ({ spend, signups, cps: signups > 0 ? spend / signups : null, impressions, clicks, ctr: impressions > 0 ? clicks / impressions : null });
+const lineStats = (impressions: number, clicks: number, conversions: number): LineStats => ({ impressions, clicks, conversions, ctr: impressions > 0 ? clicks / impressions : null, signupsPer1000: impressions > 0 ? (conversions / impressions) * 1000 : null });
 
 // Phrase match: the negative's words appear together, in order, in the search.
 function phraseIn(term: string, phrase: string): boolean {
@@ -52,25 +55,26 @@ export function computeLmImpact(tabs: Tabs, negs: NegativeChange[], copy: AdChan
   const recentStart = addDays(end, -6);
 
   // Daily spend and sign-ups per campaign and per ad group.
-  const campDay: Record<string, Record<string, { spend: number; signups: number }>> = {};
-  const agDay: Record<string, Record<string, { spend: number; signups: number }>> = {};
-  const bump = (m: Record<string, Record<string, { spend: number; signups: number }>>, k: string, d: string, sp: number, su: number) => {
+  type Day = { spend: number; signups: number; impressions: number; clicks: number };
+  const campDay: Record<string, Record<string, Day>> = {};
+  const agDay: Record<string, Record<string, Day>> = {};
+  const bump = (m: Record<string, Record<string, Day>>, k: string, d: string, sp: number, su: number, im = 0, cl = 0) => {
     const x = (m[k] = m[k] || {});
-    const y = (x[d] = x[d] || { spend: 0, signups: 0 });
-    y.spend += sp; y.signups += su;
+    const y = (x[d] = x[d] || { spend: 0, signups: 0, impressions: 0, clicks: 0 });
+    y.spend += sp; y.signups += su; y.impressions += im; y.clicks += cl;
   };
-  t('campaigns_daily').forEach((r) => bump(campDay, s(r.campaign), s(r.date).slice(0, 10), n(r.cost), 0));
+  t('campaigns_daily').forEach((r) => bump(campDay, s(r.campaign), s(r.date).slice(0, 10), n(r.cost), 0, n(r.impressions), n(r.clicks)));
   t('conversions_daily').forEach((r) => { if (isSignup(r.conversion_action)) bump(campDay, s(r.campaign), s(r.date).slice(0, 10), 0, n(r.conversions)); });
-  t('adgroups_daily').forEach((r) => bump(agDay, s(r.campaign) + '\u0001' + s(r.ad_group), s(r.date).slice(0, 10), n(r.cost), 0));
+  t('adgroups_daily').forEach((r) => bump(agDay, s(r.campaign) + '\u0001' + s(r.ad_group), s(r.date).slice(0, 10), n(r.cost), 0, n(r.impressions), n(r.clicks)));
   t('adgroup_conversions_daily').forEach((r) => { if (isSignup(r.conversion_action)) bump(agDay, s(r.campaign) + '\u0001' + s(r.ad_group), s(r.date).slice(0, 10), 0, n(r.conversions)); });
   const agFirst = t('adgroups_daily').map((r) => s(r.date).slice(0, 10)).filter(Boolean).sort()[0] || end;
-  const sumWeek = (m: Record<string, { spend: number; signups: number }> | undefined, from: string, to: string): Week => {
-    let sp = 0, su = 0;
-    if (m) Object.keys(m).forEach((d) => { if (d >= from && d <= to) { sp += m[d].spend; su += m[d].signups; } });
-    return week(sp, su);
+  const sumWeek = (m: Record<string, Day> | undefined, from: string, to: string): Week => {
+    let sp = 0, su = 0, im = 0, cl = 0;
+    if (m) Object.keys(m).forEach((d) => { if (d >= from && d <= to) { sp += m[d].spend; su += m[d].signups; im += m[d].impressions; cl += m[d].clicks; } });
+    return week(sp, su, im, cl);
   };
   // Before = the 7 days ending the day before the change; after = the latest full week, once it starts after the change.
-  const windows = (applied: string, dataStart: string, m: Record<string, { spend: number; signups: number }> | undefined) => {
+  const windows = (applied: string, dataStart: string, m: Record<string, Day> | undefined) => {
     const bFrom = addDays(applied, -7), bTo = addDays(applied, -1);
     const before = bFrom >= dataStart ? sumWeek(m, bFrom, bTo) : null;
     const ready = recentStart > applied;
@@ -109,7 +113,8 @@ export function computeLmImpact(tabs: Tabs, negs: NegativeChange[], copy: AdChan
     const line = rated.filter((a) => a.campaign === c.campaign && a.adGroup === c.adGroup && low(a.text) === low(c.newText))[0];
     const w = windows(appliedOn, agFirst, agDay[c.campaign + '\u0001' + c.adGroup]);
     return { id: c.id, campaign: c.campaign, adGroup: c.adGroup, field: c.field, oldText: c.oldText, newText: c.newText, appliedOn, by: c.pickedBy,
-      line: line ? { impressions: line.impressions, conversions: line.conversions, ratio: line.ratio, rating: line.rating } : null,
+      line: line ? { ...lineStats(line.impressions, line.clicks, line.conversions), ratio: line.ratio, rating: line.rating } : null,
+      oldLine: c.baseline ? lineStats(n(c.baseline.impressions), n(c.baseline.clicks), n(c.baseline.conversions)) : null,
       before: w.before, after: w.after, daysLeft: w.daysLeft, undo: !!c.undoOf };
   }).sort((a, b) => (a.appliedOn < b.appliedOn ? 1 : -1));
 
@@ -130,11 +135,15 @@ export function computeLmImpact(tabs: Tabs, negs: NegativeChange[], copy: AdChan
 
   const live = negatives.filter((x) => x.state !== 'undone');
   const measuredC = campaigns.filter((c) => c.before && c.after);
-  const tot = (k: 'before' | 'after') => {
-    const sp = measuredC.reduce((z, c) => z + (c[k] as Week).spend, 0);
-    const su = measuredC.reduce((z, c) => z + (c[k] as Week).signups, 0);
-    return week(sp, su);
-  };
+  const sumW = (ws: Week[]) => week(ws.reduce((z, w) => z + w.spend, 0), ws.reduce((z, w) => z + w.signups, 0), ws.reduce((z, w) => z + w.impressions, 0), ws.reduce((z, w) => z + w.clicks, 0));
+  const tot = (k: 'before' | 'after') => sumW(measuredC.map((c) => c[k] as Week));
+  // Old line (when proposed) vs new line (since live): only once the new line has 300+ impressions.
+  const compared = copyOut.filter((c) => !c.undo && c.oldLine && c.line && c.line.impressions >= 300);
+  const sumL = (ls: LineStats[]) => lineStats(ls.reduce((z, l) => z + l.impressions, 0), ls.reduce((z, l) => z + l.clicks, 0), ls.reduce((z, l) => z + l.conversions, 0));
+  // Each ad group counted once, from its first copy change.
+  const agSeen: Record<string, boolean> = {};
+  const agMeasured = copyOut.filter((c) => !c.undo && c.before && c.after).sort((a, b) => (a.appliedOn < b.appliedOn ? -1 : 1))
+    .filter((c) => { const k = c.campaign + '\u0001' + c.adGroup; if (agSeen[k]) return false; agSeen[k] = true; return true; });
   return {
     asOf: end, hasRecentTerms, negatives, campaigns, copy: copyOut,
     totals: {
@@ -147,6 +156,8 @@ export function computeLmImpact(tabs: Tabs, negs: NegativeChange[], copy: AdChan
       leakPerWeek: live.filter((x) => x.state === 'leaking').reduce((z, x) => z + (x.afterWeek || 0), 0),
       campaignsMeasured: measuredC.length, before: tot('before'), after: tot('after'),
       copyLive: copyOut.filter((x) => !x.undo).length, copyMeasured: copyOut.filter((x) => !x.undo && x.after).length,
+      linesCompared: compared.length, oldLines: sumL(compared.map((c) => c.oldLine as LineStats)), newLines: sumL(compared.map((c) => c.line as LineStats)),
+      adGroupsMeasured: agMeasured.length, agBefore: sumW(agMeasured.map((c) => c.before as Week)), agAfter: sumW(agMeasured.map((c) => c.after as Week)),
     },
   };
 }

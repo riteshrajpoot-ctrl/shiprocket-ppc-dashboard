@@ -9,9 +9,11 @@ export type ChangeStatus = 'queued' | 'awaiting' | 'preview' | 'applied' | 'reje
 export type AdChange = {
   id: number; business: BusinessKey; campaign: string; adGroup: string; field: 'Headline' | 'Description';
   oldText: string; newText: string; pickedBy: string; createdAt: string; status: ChangeStatus;
-  message: string; appliedAt: string | null; undoOf: number | null;
+  message: string; appliedAt: string | null; undoOf: number | null; baseline: LineBaseline | null;
 };
-export type ChangeInput = { campaign: string; adGroup: string; field: 'Headline' | 'Description'; oldText: string; newText: string };
+// The old line's own results when the change was proposed (it disappears from Google's data once replaced).
+export type LineBaseline = { impressions: number; clicks: number; conversions: number; days: number };
+export type ChangeInput = { campaign: string; adGroup: string; field: 'Headline' | 'Description'; oldText: string; newText: string; baseline?: LineBaseline | null };
 
 const LIMIT = { Headline: 30, Description: 90 };
 
@@ -26,12 +28,14 @@ async function ensure(sql: any) {
     id bigserial PRIMARY KEY, business text NOT NULL, campaign text NOT NULL, ad_group text NOT NULL, field text NOT NULL,
     old_text text NOT NULL, new_text text NOT NULL, picked_by text, created_at timestamptz NOT NULL DEFAULT now(),
     status text NOT NULL DEFAULT 'queued', message text, applied_at timestamptz, undo_of bigint)`;
+  await sql`ALTER TABLE stark_ad_changes ADD COLUMN IF NOT EXISTS baseline jsonb`;
   ready = true;
 }
 const toChange = (r: any): AdChange => ({
   id: Number(r.id), business: r.business, campaign: r.campaign, adGroup: r.ad_group, field: r.field, oldText: r.old_text, newText: r.new_text,
   pickedBy: r.picked_by || '', createdAt: new Date(r.created_at).toISOString(), status: r.status, message: r.message || '',
   appliedAt: r.applied_at ? new Date(r.applied_at).toISOString() : null, undoOf: r.undo_of ? Number(r.undo_of) : null,
+  baseline: r.baseline ? (typeof r.baseline === 'string' ? JSON.parse(r.baseline) : r.baseline) : null,
 });
 
 export async function queueChanges(business: BusinessKey, changes: ChangeInput[], by: string): Promise<AdChange[]> {
@@ -48,8 +52,9 @@ export async function queueChanges(business: BusinessKey, changes: ChangeInput[]
     const dup = (await sql`SELECT id FROM stark_ad_changes WHERE business = ${business} AND campaign = ${c.campaign} AND ad_group = ${c.adGroup}
       AND old_text = ${oldText} AND status IN ('queued', 'awaiting', 'preview')`) as any[];
     if (dup.length) continue;
-    const rows = (await sql`INSERT INTO stark_ad_changes (business, campaign, ad_group, field, old_text, new_text, picked_by)
-      VALUES (${business}, ${c.campaign}, ${c.adGroup}, ${field}, ${oldText}, ${newText}, ${by}) RETURNING *`) as any[];
+    const baseline = c.baseline ? JSON.stringify(c.baseline) : null;
+    const rows = (await sql`INSERT INTO stark_ad_changes (business, campaign, ad_group, field, old_text, new_text, picked_by, baseline)
+      VALUES (${business}, ${c.campaign}, ${c.adGroup}, ${field}, ${oldText}, ${newText}, ${by}, ${baseline}::jsonb) RETURNING *`) as any[];
     out.push(toChange(rows[0]));
   }
   return out;

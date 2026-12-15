@@ -2,6 +2,9 @@ import { NextResponse } from 'next/server';
 import { revalidateTag } from 'next/cache';
 import { neon } from '@neondatabase/serverless';
 import { gunzipSync } from 'zlib';
+import { toObjects } from '../../../../lib/google';
+import { saveLmHistory } from '../../../../lib/stark/lm-history';
+import { listNegatives } from '../../../../lib/stark/negatives';
 import { businessByKey } from '../../../../lib/stark/businesses';
 
 export const dynamic = 'force-dynamic';
@@ -51,11 +54,20 @@ export async function POST(req: Request) {
   await sql`INSERT INTO stark_google_snapshots (business, generated_at, payload) VALUES (${b}, ${String(body.generated_at || '')}, ${JSON.stringify(body)}::jsonb)`;
   await sql`DELETE FROM stark_google_snapshots WHERE business = ${b} AND id NOT IN (
     SELECT id FROM stark_google_snapshots WHERE business = ${b} ORDER BY id DESC LIMIT ${KEEP[b] || 10})`;
+  // LM: keep daily history and weekly negative checks beyond the script's 35-day window (savings report).
+  let history: any = null;
+  if (b === 'lm') {
+    try {
+      const tabs: Record<string, any[]> = {};
+      Object.keys(body.tabs).forEach((k) => { tabs[k] = Array.isArray(body.tabs[k]) ? toObjects(body.tabs[k]) : []; });
+      history = await saveLmHistory(b, tabs, await listNegatives('lm', 2000), body.signup_action ? String(body.signup_action) : undefined);
+    } catch (e) { history = { error: (e as Error).message }; }
+  }
   revalidateTag('google-gap');
 
   const rows: Record<string, number> = {};
   Object.keys(body.tabs).forEach((t) => { rows[t] = Array.isArray(body.tabs[t]) ? Math.max(0, body.tabs[t].length - 1) : 0; });
-  return NextResponse.json({ ok: true, business: b, rows });
+  return NextResponse.json({ ok: true, business: b, rows, history });
 }
 
 // GET /api/google/ingest?b=quick&key=YOUR_KEY  -> check what STARK last received (counts only, no data)

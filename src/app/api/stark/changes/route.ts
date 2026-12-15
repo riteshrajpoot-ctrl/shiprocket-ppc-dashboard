@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { businessByKey } from '../../../../lib/stark/businesses';
-import { cancelChange, listChanges, queueChanges, undoChange } from '../../../../lib/stark/changes';
+import { cancelChange, listChanges, queueChanges, undoChange, type ChangeInput } from '../../../../lib/stark/changes';
+import { getGoogleSnapshot } from '../../../../lib/google';
+import { rateLmAssets } from '../../../../lib/google/lm';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,6 +25,19 @@ export async function POST(req: Request) {
     const b = businessByKey(body?.b).key;
     const list = Array.isArray(body?.changes) ? body.changes.slice(0, 100) : [];
     if (!list.length) return NextResponse.json({ error: 'No changes to apply' }, { status: 400 });
+    // LM: save each old line's last-30-day results now, so its CTR and sign-up rate can be compared with the new line later.
+    if (b === 'lm') {
+      try {
+        const snap = await getGoogleSnapshot('lm');
+        if (snap) {
+          const rated = rateLmAssets(snap.tabs);
+          (list as ChangeInput[]).forEach((c) => {
+            const a = rated.filter((x) => x.campaign === c.campaign && x.adGroup === c.adGroup && x.text.trim().toLowerCase() === String(c.oldText || '').trim().toLowerCase())[0];
+            if (a) c.baseline = { impressions: a.impressions, clicks: a.clicks, conversions: a.conversions, days: 30 };
+          });
+        }
+      } catch (e) { /* the change still goes through without a baseline */ }
+    }
     return NextResponse.json(await queueChanges(b, list, by));
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 400 });
