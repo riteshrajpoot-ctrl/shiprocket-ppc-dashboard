@@ -6,6 +6,10 @@ import { toObjects } from '../../../../lib/google';
 import { saveLmHistory } from '../../../../lib/stark/lm-history';
 import { listNegatives } from '../../../../lib/stark/negatives';
 import { businessByKey } from '../../../../lib/stark/businesses';
+import { analyzeLm, LM_SIGNUP_ACTION } from '../../../../lib/google/lm';
+import { analyzeLanding } from '../../../../lib/google/lm-landing';
+import { lmAlerts } from '../../../../lib/google/lm-alerts';
+import { markAlerts } from '../../../../lib/stark/alerts';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -55,19 +59,26 @@ export async function POST(req: Request) {
   await sql`DELETE FROM stark_google_snapshots WHERE business = ${b} AND id NOT IN (
     SELECT id FROM stark_google_snapshots WHERE business = ${b} ORDER BY id DESC LIMIT ${KEEP[b] || 10})`;
   // LM: keep daily history and weekly negative checks beyond the script's 35-day window (savings report).
-  let history: any = null;
+  let history: any = null, alerts: any = null;
   if (b === 'lm') {
+    const tabs: Record<string, any[]> = {};
+    Object.keys(body.tabs).forEach((k) => { tabs[k] = Array.isArray(body.tabs[k]) ? toObjects(body.tabs[k]) : []; });
     try {
-      const tabs: Record<string, any[]> = {};
-      Object.keys(body.tabs).forEach((k) => { tabs[k] = Array.isArray(body.tabs[k]) ? toObjects(body.tabs[k]) : []; });
       history = await saveLmHistory(b, tabs, await listNegatives('lm', 2000), body.signup_action ? String(body.signup_action) : undefined);
     } catch (e) { history = { error: (e as Error).message }; }
+    // Alerts (broken pages, lost UTMs, missing sign-up event): new ones go back to the script, which emails them.
+    try {
+      const action = body.signup_action ? String(body.signup_action) : LM_SIGNUP_ACTION;
+      const a = analyzeLm(tabs, action);
+      const list = lmAlerts(tabs, a, analyzeLanding(tabs, a), action);
+      alerts = await markAlerts(b, list);
+    } catch (e) { alerts = { error: (e as Error).message, new: [] }; }
   }
   revalidateTag('google-gap');
 
   const rows: Record<string, number> = {};
   Object.keys(body.tabs).forEach((t) => { rows[t] = Array.isArray(body.tabs[t]) ? Math.max(0, body.tabs[t].length - 1) : 0; });
-  return NextResponse.json({ ok: true, business: b, rows, history });
+  return NextResponse.json({ ok: true, business: b, alerts, history, rows });
 }
 
 // GET /api/google/ingest?b=quick&key=YOUR_KEY  -> check what STARK last received (counts only, no data)

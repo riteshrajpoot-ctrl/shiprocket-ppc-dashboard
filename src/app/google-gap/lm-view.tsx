@@ -9,6 +9,10 @@ import { listNegatives, cleanKeyword, type NegativeChange } from '../../lib/star
 import LmImpactView, { loadLmImpact } from './lm-impact-view';
 import LmSavingsView, { loadSavings } from './lm-savings-view';
 import IntentLabeler from '../../components/intent-labeler';
+import UrlFixPicker, { type UrlFixRow } from '../../components/url-fix-picker';
+import { listUrlFixes, type UrlFix } from '../../lib/stark/url-fixes';
+import { analyzeLanding, type LandingAnalysis } from '../../lib/google/lm-landing';
+import { lmAlerts, type LmAlert } from '../../lib/google/lm-alerts';
 import { getIntents } from '../../lib/stark/intents';
 import { ruleIntent, type TermIntent } from '../../lib/google/intent-rules';
 import type { Business } from '../../lib/stark/businesses';
@@ -27,6 +31,7 @@ const SECTIONS: { key: SectionKey; label: string; hint: string }[] = [
   { key: 'copy', label: 'Ad copy', hint: 'Best and Low lines per ad group' },
   { key: 'competitors', label: 'Competitors & auctions', hint: 'Brand, non-brand, competitor searches' },
   { key: 'budget', label: 'Budget & savings', hint: 'Take from, give to' },
+  { key: 'landing', label: 'Landing pages', hint: 'Pages, UTMs and URL checks per campaign' },
   { key: 'tracking', label: 'Tracking health', hint: 'Is Google counting the right thing?' },
 ];
 const KW_TABS: { key: string; label: string }[] = [
@@ -133,8 +138,13 @@ const loadLm = unstable_cache(async () => {
   tab.forEach((r) => { const t = String(r.search_term || '').trim().toLowerCase(); if (t) cost[t] = (cost[t] || 0) + (Number(r.cost) || 0); });
   const top = Object.keys(cost).sort((x, y) => cost[y] - cost[x]).slice(0, 1500);
   const labelStatus = { total: top.length, labelled: top.filter((t) => labels[t] || ruleIntent(t)).length, note: labelNote };
-  return { receivedAt: snap.receivedAt, generatedAt: snap.generatedAt, signupAction, labelStatus, a: analyzeLm(snap.tabs, signupAction, labels) };
-}, ['lm-google-analysis-v2'], { revalidate: 3600, tags: ['google-gap'] });
+  const a = analyzeLm(snap.tabs, signupAction, labels);
+  const landing = analyzeLanding(snap.tabs, a);
+  const alerts = lmAlerts(snap.tabs, a, landing, signupAction);
+  a.counts.landing = landing.counts.bad + landing.counts.warn;
+  a.counts.tracking += alerts.filter((x) => x.section === 'tracking').length;
+  return { receivedAt: snap.receivedAt, generatedAt: snap.generatedAt, signupAction, labelStatus, a, landing, alerts };
+}, ['lm-google-analysis-v5-landing'], { revalidate: 3600, tags: ['google-gap'] });
 
 export default async function LmGoogleView({ business, searchParams }: { business: Business; searchParams: Params }) {
   let data;
@@ -155,6 +165,11 @@ export default async function LmGoogleView({ business, searchParams }: { busines
   let negNote = '';
   if (section === 'keywords') {
     try { negs = await listNegatives('lm'); } catch (e) { negNote = (e as Error).message; }
+  }
+  let urlFixes: UrlFix[] = [];
+  let urlNote = '';
+  if (section === 'landing') {
+    try { urlFixes = await listUrlFixes('lm'); } catch (e) { urlNote = (e as Error).message; }
   }
   const impact = section === 'impact' ? await loadLmImpact() : null;
   const savings = section === 'impact' ? await loadSavings(searchParams) : null;
@@ -181,7 +196,7 @@ export default async function LmGoogleView({ business, searchParams }: { busines
             </div>
             <div className="flex max-w-md flex-wrap justify-end gap-1.5">
               <Chip cls="bg-emerald-100 text-emerald-800">● Live Google Ads data</Chip>
-              <Chip cls="bg-slate-200 text-slate-700">○ First recharge (FTR): waiting for BigQuery</Chip>
+              {a.range.hasFtr ? <Chip cls="bg-emerald-100 text-emerald-800">● First recharge (FTR) from BigQuery</Chip> : <Chip cls="bg-slate-200 text-slate-700">○ First recharge (FTR): waiting for BigQuery</Chip>}
             </div>
           </div>
         </section>
@@ -206,6 +221,7 @@ export default async function LmGoogleView({ business, searchParams }: { busines
 
           <main className="flex min-w-0 flex-1 flex-col gap-6">
             <StaleBanner receivedAt={snap.receivedAt} script="Stark-LM-google-ads" />
+            {section !== 'tracking' && <AlertsBanner alerts={data.alerts || []} />}
             {section === 'overview' && <Overview a={a} />}
             {section === 'impact' && savings && <LmSavingsView data={savings.data} note={savings.note} />}
             {section === 'impact' && impact && <LmImpactView impact={impact.impact} note={impact.note} />}
@@ -214,11 +230,144 @@ export default async function LmGoogleView({ business, searchParams }: { busines
             {section === 'copy' && <Copy a={a} link={link} all={all} />}
             {section === 'competitors' && <Competitors a={a} />}
             {section === 'budget' && <Budget a={a} />}
-            {section === 'tracking' && <Tracking a={a} />}
+            {section === 'landing' && data.landing && <Landing a={a} l={data.landing} fixes={urlFixes} note={urlNote} />}
+            {section === 'tracking' && <><AlertsBanner alerts={data.alerts || []} full /><Tracking a={a} /></>}
           </main>
         </div>
       </div>
     </>
+  );
+}
+
+
+// ---------------- alerts ----------------
+
+function AlertsBanner({ alerts, full }: { alerts: LmAlert[]; full?: boolean }) {
+  if (!alerts.length) return full ? <p className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">No alerts: sign-ups, UTMs, BigQuery and landing pages look normal in the latest data.</p> : null;
+  const bad = alerts.filter((x) => x.severity === 'bad');
+  const shown = full ? alerts : alerts.slice(0, 4);
+  return (
+    <section aria-label="Alerts" className={`rounded-xl border-2 p-4 ${bad.length ? 'border-red-300 bg-red-50' : 'border-amber-300 bg-amber-50'}`}>
+      <p className="font-semibold">{alerts.length} alert{alerts.length > 1 ? 's' : ''} in the latest data{bad.length ? ` · ${bad.length} need action now` : ''}</p>
+      <ul className="mt-2 flex flex-col gap-2">
+        {shown.map((x) => (
+          <li key={x.key} className="text-sm">
+            <span className={`mr-2 inline-block rounded px-1.5 py-0.5 text-[11px] font-bold ${x.severity === 'bad' ? 'bg-red-600 text-white' : 'bg-amber-500 text-white'}`}>{x.severity === 'bad' ? 'Action' : 'Check'}</span>
+            <Link href={`/google-gap?b=lm&s=${x.section}`} className="font-semibold underline-offset-2 hover:underline">{x.title}</Link>
+            <span className="block text-slate-700">{x.detail}</span>
+          </li>
+        ))}
+      </ul>
+      {!full && alerts.length > shown.length ? <Link href="/google-gap?b=lm&s=tracking" className="mt-2 inline-block text-sm font-semibold text-indigo-800 underline">See all {alerts.length} in Tracking health</Link> : null}
+      <p className="mt-2 text-xs text-slate-600">Checked on every data run (5 AM and 5 PM). New alerts are emailed if ALERT_EMAILS is set in the data script.</p>
+    </section>
+  );
+}
+
+// ---------------- landing pages ----------------
+
+const HEALTH_LABEL: Record<string, string> = { ok: 'Loads', broken: 'Broken', 'utm-dropped': 'Drops UTM', slow: 'Slow', blocked: 'Blocked our check', error: 'Check failed', unchecked: 'Not checked' };
+const HEALTH_CLS: Record<string, string> = { ok: 'bg-emerald-100 text-emerald-800', broken: 'bg-red-100 text-red-800', 'utm-dropped': 'bg-red-100 text-red-800', slow: 'bg-amber-100 text-amber-900', blocked: 'bg-slate-100 text-slate-600', error: 'bg-amber-100 text-amber-900', unchecked: 'bg-slate-50 text-slate-500' };
+
+function Landing({ a, l, fixes, note }: { a: LmAnalysis; l: LandingAnalysis; fixes: UrlFix[]; note: string }) {
+  const proposed: Record<string, string> = {};
+  fixes.forEach((f) => {
+    if (['rejected', 'skipped', 'error'].indexOf(f.status) >= 0) return;
+    proposed[`${f.campaign}|${f.kind}|${f.kind === 'landing' ? f.oldValue : ''}|${f.newValue}`.toLowerCase()] = f.status === 'applied' ? 'applied' : f.status === 'awaiting' ? 'in the sheet' : 'sent';
+  });
+  const rows: UrlFixRow[] = [];
+  l.campaigns.forEach((c) => c.suggestions.forEach((x) => { if (x.fix) rows.push({ key: x.key, campaign: c.campaign, severity: x.severity, title: x.title, detail: x.detail, fix: x.fix as UrlFixRow['fix'] }); }));
+  rows.sort((p, q) => (p.severity === q.severity ? 0 : p.severity === 'bad' ? -1 : 1));
+  const others = l.campaigns.reduce((z, c) => z.concat(c.suggestions.filter((x) => !x.fix).map((x) => ({ ...x, campaign: c.campaign }))), [] as any[]);
+  return (
+    <>
+      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+        <Kpi label="Pages checked" value={num(l.checked)} sub={l.checked ? 'opened by the data script, redirects followed' : 'waiting for data script v13'} />
+        <Kpi label="Broken or losing UTM" value={num(l.broken + l.utmDropped)} tone={l.broken + l.utmDropped ? 'border-red-300' : undefined} sub={`${l.broken} broken · ${l.utmDropped} drop the UTM on redirect`} />
+        <Kpi label="Sign-up links without UTM" value={num(l.linksWithoutUtm)} tone={l.linksWithoutUtm ? 'border-amber-300' : undefined} sub="website pages whose links to app.shiprocket.in carry no UTM" />
+        <Kpi label="Fixes STARK can make" value={num(l.counts.fixes)} tone="border-emerald-300" sub="UTM fixes and landing page moves, sent for approval" />
+      </div>
+
+      <Card title="Fixes STARK can make for you" sub="Pick and send for approval. They land in the Approvals sheet as U… rows; on Yes the STARK apply script edits the campaign’s ad and keyword final URLs (or its URL suffix). Nothing changes before that.">
+        {note ? <p className="text-sm text-red-700">{note}</p> : null}
+        {rows.length ? <UrlFixPicker business="lm" rows={rows} proposed={proposed} /> : <Empty>No URL fixes needed right now.</Empty>}
+        {fixes.length ? (
+          <details className="mt-3 text-sm">
+            <summary className="cursor-pointer font-semibold text-indigo-800">URL fixes sent so far ({fixes.length})</summary>
+            <Table head={['ID', 'Campaign', 'Change', 'Status', 'Details']}>
+              {fixes.map((f) => (
+                <tr key={f.id} className="border-b border-slate-100">
+                  <td className={td}>U{f.id}</td><td className={td}>{f.campaign}</td>
+                  <td className={td}>{f.kind === 'landing' ? `${f.oldValue} → ${f.newValue}` : `set ${f.newValue}`}</td>
+                  <td className={td}>{f.status}</td><td className={td}>{f.message}</td>
+                </tr>
+              ))}
+            </Table>
+          </details>
+        ) : null}
+      </Card>
+
+      {others.length ? (
+        <Card title="Needs the website team" sub="STARK can’t change the website. Share these with whoever owns www.shiprocket.in and the sign-up flow.">
+          <ul className="flex flex-col divide-y divide-slate-100">
+            {others.map((x: any) => <li key={x.key} className="py-2 text-sm"><b>{x.campaign}</b> · {x.title}<span className="block text-xs text-slate-600">{x.detail}</span></li>)}
+          </ul>
+        </Card>
+      ) : null}
+
+      <Card title="Page types: where clicks turn into sign-ups (30 days)" sub="Sign-ups per landing page come from Google’s sign-up count per ad. Compare within the same group: brand searchers behave differently from non-brand.">
+        <Table head={['Group', 'Page type', 'Spend', 'Clicks', 'Sign-ups', 'Clicks → sign-up', 'Campaigns']}>
+          {l.byType.map((b) => (
+            <tr key={b.group + b.type} className="border-b border-slate-100">
+              <td className={td}>{b.group}</td><td className={td}>{b.type}</td><td className={tdn}>{inr(b.cost)}</td><td className={tdn}>{num(b.clicks)}</td>
+              <td className={tdn}>{num(b.signups)}</td><td className={`${tdn} font-semibold`}>{b.cr === null ? '—' : (b.cr * 100).toFixed(1) + '%'}</td><td className={tdn}>{b.campaigns}</td>
+            </tr>
+          ))}
+        </Table>
+      </Card>
+
+      {l.campaigns.filter((c) => c.pages.length && (c.suggestions.length || c.pages.some((p) => p.issues.some((i) => i.severity === 'bad')))).map((c) => (
+        <Card key={c.campaign} title={c.campaign} sub={`${c.group} · ${inr(c.cost)} · ${num(c.clicks)} clicks · ${num(c.signups)} sign-ups${c.cr !== null ? ` (${(c.cr * 100).toFixed(1)}% of clicks)` : ''} · UTM to BigQuery: ${c.utmStatus === 'low' || c.utmStatus === 'none' ? 'LOST' : c.utmStatus === 'high' ? 'over-credited' : c.utmStatus === 'ok' ? 'OK' : '—'}`}>
+          <Table head={['Landing page', 'Ads', 'Spend', 'Clicks', 'Sign-ups', 'Clicks → sign-up', 'Cost/sign-up', 'UTM in URL', 'Page check']}>
+            {c.pages.map((p) => (
+              <tr key={p.page} className="border-b border-slate-100 align-top">
+                <td className={td}><a href={p.page} target="_blank" rel="noreferrer" className="break-all font-medium text-indigo-800 underline-offset-2 hover:underline">{p.page.replace(/^https:\/\//, '')}</a>
+                  <span className="block text-xs text-slate-500">{p.type}</span>
+                  {p.issues.map((i, k) => <span key={k} className={`mt-1 block text-xs ${i.severity === 'bad' ? 'text-red-700' : 'text-amber-800'}`}>{i.severity === 'bad' ? '✕ ' : '! '}{i.text}</span>)}
+                </td>
+                <td className={tdn}>{p.ads}</td><td className={tdn}>{inr(p.cost)}</td><td className={tdn}>{num(p.clicks)}</td><td className={tdn}>{num(p.signups)}</td>
+                <td className={`${tdn} font-semibold`}>{p.cr === null ? '—' : (p.cr * 100).toFixed(1) + '%'}</td><td className={tdn}>{cps(p.cps)}</td>
+                <td className={td}><span className="block text-xs">campaign: {p.utmCampaign === c.campaign ? '✓' : p.utmCampaign || '—'}</span><span className="block text-xs">term: {p.utmTerm || '—'}</span></td>
+                <td className={td}><span className={`whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-semibold ${HEALTH_CLS[p.health.status]}`}>{HEALTH_LABEL[p.health.status]}</span>
+                  {p.health.code ? <span className="block text-xs text-slate-500">HTTP {p.health.code}{p.health.hops ? ` · ${p.health.hops} redirect${p.health.hops > 1 ? 's' : ''}` : ''}{p.health.ms ? ` · ${(p.health.ms / 1000).toFixed(1)}s` : ''}</span> : null}
+                </td>
+              </tr>
+            ))}
+          </Table>
+        </Card>
+      ))}
+      <LandingQuiet l={l} />
+    </>
+  );
+}
+
+// Campaigns with nothing to fix: one compact, collapsed list.
+function LandingQuiet({ l }: { l: LandingAnalysis }) {
+  const quiet = l.campaigns.filter((c) => c.pages.length && !c.suggestions.length && !c.pages.some((p) => p.issues.some((i) => i.severity === 'bad')));
+  if (!quiet.length) return null;
+  return (
+    <details className="rounded-xl border border-slate-200 bg-white p-4">
+      <summary className="cursor-pointer font-semibold">{quiet.length} campaigns with no landing page issues</summary>
+      <Table head={['Campaign', 'Landing page', 'Spend', 'Clicks', 'Sign-ups', 'Clicks → sign-up', 'Page check']}>
+        {quiet.reduce((z, c) => z.concat(c.pages.map((p) => ({ c, p }))), [] as { c: LandingAnalysis['campaigns'][number]; p: LandingAnalysis['campaigns'][number]['pages'][number] }[]).map(({ c, p }) => (
+          <tr key={c.campaign + p.page} className="border-b border-slate-100">
+            <td className={td}>{c.campaign}</td><td className={`${td} break-all`}>{p.page.replace(/^https:\/\//, '')}</td><td className={tdn}>{inr(p.cost)}</td>
+            <td className={tdn}>{num(p.clicks)}</td><td className={tdn}>{num(p.signups)}</td><td className={tdn}>{p.cr === null ? '—' : (p.cr * 100).toFixed(1) + '%'}</td>
+            <td className={td}><span className={`whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-semibold ${HEALTH_CLS[p.health.status]}`}>{HEALTH_LABEL[p.health.status]}</span></td>
+          </tr>
+        ))}
+      </Table>
+    </details>
   );
 }
 
@@ -249,6 +398,14 @@ function Overview({ a }: { a: LmAnalysis }) {
         <Kpi label="Cost per sign-up" value={cps(T.cps)} sub={<Delta v={change(T.cps, T.prevCps)} goodUp={false} />} />
         <Kpi label="Money at stake / week" value={inr(a.atStake)} tone="border-orange-300" sub="Spend the fix list below could save or move" />
       </div>
+      {a.range.hasFtr ? (
+        <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+          <Kpi label="First recharges (FTR AM)" value={num(T.ftr)} tone="border-emerald-300" sub={`first recharges ${day(a.range.ftrStart)}–${day(a.range.ftrEnd)}, credited to the sign-up campaign (same as Metabase)`} />
+          <Kpi label="Cost per FTR" value={cps(T.costPerFtr)} tone="border-emerald-300" sub={`web spend ${inr(T.ftrSpend)} in the same dates`} />
+          <Kpi label="FTR ÷ sign-ups" value={T.ftrRate === null ? '—' : (T.ftrRate * 100).toFixed(1) + '%'} sub={`${num(T.ftrSignups)} sign-ups in the same dates (BigQuery, Google UTM)`} />
+          <Kpi label="New-seller FTR" value={num(T.newFtr)} sub="of those sign-ups, recharged within 7 days; the rest of FTR AM came from older sign-ups" />
+        </div>
+      ) : null}
 
       <Card title="Fix list, biggest money first" sub="Each line opens the section with the detail. Savings are per week; growth items have no rupee figure because they add sign-ups.">
         {a.fixes.length ? (
@@ -268,7 +425,7 @@ function Overview({ a }: { a: LmAnalysis }) {
       </Card>
 
       <Card title="Where the money goes (7 days)" sub="All Google spend. Cost per sign-up is shown for web campaigns only; app campaigns are judged on app sign-ups.">
-        <Table head={['Group', 'Spend', 'Share', 'Sign-ups', 'Cost/sign-up', 'Campaigns']}>
+        <Table head={['Group', 'Spend', 'Share', 'Sign-ups', 'Cost/sign-up', 'FTR AM (28d)', 'Cost/FTR (28d)', 'Campaigns']}>
           {a.mix.map((m) => (
             <tr key={m.group} className="border-b border-slate-100">
               <td className={td}><span className={`mr-2 inline-block h-2.5 w-2.5 rounded-sm ${GROUP_COLOR[m.group]}`} aria-hidden />{m.group}</td>
@@ -278,13 +435,41 @@ function Overview({ a }: { a: LmAnalysis }) {
               </td>
               <td className={tdn}>{m.cps === null ? '—' : num(m.signups)}</td>
               <td className={tdn}>{cps(m.cps)}</td>
+              <td className={tdn}>{a.range.hasFtr ? num(m.ftr) : '—'}</td>
+              <td className={`${tdn} font-semibold`}>{cps(m.costPerFtr)}</td>
               <td className={tdn}>{m.campaigns}</td>
             </tr>
           ))}
         </Table>
       </Card>
+
+      {a.range.hasFtr && a.ftrChannels && a.ftrChannels.length ? (
+        <Card title={`First recharges by channel, ${day(a.range.ftrStart)}–${day(a.range.ftrEnd)}`} sub="All sellers in BigQuery, by the UTM they signed up with. FTR AM: first recharges in these dates, whenever the seller signed up. New-seller FTR: signed up in these dates and recharged within 7 days.">
+          <Table head={['Channel', 'FTR AM', 'Share', 'Sign-ups', 'New-seller FTR', 'New-seller rate']}>
+            {a.ftrChannels.map((c) => (
+              <tr key={c.channel} className={`border-b border-slate-100 ${c.channel === 'Google Ads (this account)' ? 'bg-emerald-50/60 font-semibold' : ''}`}>
+                <td className={td}>{c.channel}</td>
+                <td className={tdn}>{num(c.ftr)}</td>
+                <td className={tdn}>{pct(c.share)}</td>
+                <td className={tdn}>{num(c.signups)}</td>
+                <td className={tdn}>{num(c.newFtr)}</td>
+                <td className={tdn}>{c.signups > 0 ? ((c.newFtr / c.signups) * 100).toFixed(1) + '%' : '—'}</td>
+              </tr>
+            ))}
+          </Table>
+        </Card>
+      ) : null}
     </>
   );
+}
+
+function UtmBadge({ c }: { c: LmAnalysis['campaigns'][number] }) {
+  const u = c.utm;
+  if (!u) return null;
+  if (u.status === 'low' || u.status === 'none') return <span className="mt-1 inline-block whitespace-nowrap rounded bg-red-100 px-1.5 py-0.5 text-[11px] font-semibold text-red-800" title={`${Math.round(u.adsSignups)} Google Ads sign-ups → ${Math.round(u.utmSignups)} in BigQuery. FTR is undercounted.`}>UTM lost · FTR low</span>;
+  if (u.status === 'high') return <span className="mt-1 inline-block whitespace-nowrap rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800" title={`${Math.round(u.adsSignups)} Google Ads sign-ups → ${Math.round(u.utmSignups)} in BigQuery. FTR may be overcounted.`}>UTM over-credited</span>;
+  if (u.termIssue && c.group !== 'PMax') return <span className="mt-1 inline-block whitespace-nowrap rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600" title={u.termIssue}>keyword not tracked</span>;
+  return null;
 }
 
 function Campaigns({ a, params, link }: { a: LmAnalysis; params: Params; link: (p: Params) => string }) {
@@ -320,13 +505,13 @@ function Campaigns({ a, params, link }: { a: LmAnalysis; params: Params; link: (
         </Card>
       ) : null}
 
-      <Card title="Campaigns, judged against their own group" sub={`Brand vs Brand, Non-brand vs Non-brand. Cut: ${inr(LM_RULES.cutMinSpend)}+ for ≤1 sign-up. Costly: ${LM_RULES.costlyRatio}× the group. Scale: cheaper than the group and losing ${Math.round(LM_RULES.scaleLostBudget * 100)}%+ of searches to budget. Click a campaign for its ad groups.`}>
+      <Card title="Campaigns, judged against their own group" sub={`Brand vs Brand, Non-brand vs Non-brand. Cut: ${inr(LM_RULES.cutMinSpend)}+ for ≤1 sign-up. Costly: ${LM_RULES.costlyRatio}× the group. Scale: cheaper than the group and losing ${Math.round(LM_RULES.scaleLostBudget * 100)}%+ of searches to budget. Click a campaign for its ad groups.${a.range.hasFtr ? ` With BigQuery: campaigns that spent ${inr(LM_RULES.ftrMinSpend)}+ between ${day(a.range.ftrStart)} and ${day(a.range.ftrEnd)} are judged on cost per first recharge (FTR AM, as in Metabase), not sign-ups.` : ''}`}>
         <Table head={['Campaign', 'Spend', 'Sign-ups', 'Cost/sign-up', 'vs group', 'Shown', 'Lost: budget', 'Lost: rank', 'Cost/FTR', 'Verdict']}>
           {list.map((c) => (
             <tr key={c.name} className={`border-b border-slate-100 ${open && open.name === c.name ? 'bg-indigo-50' : ''}`}>
               <td className={`${td} max-w-xs`}>
                 <Link href={link({ c: c.name, g: params.g })} className="font-medium text-indigo-800 hover:underline">{c.name}</Link>
-                <span className="block text-xs text-slate-500">{c.group} · {c.why}</span>
+                <span className="block text-xs text-slate-500">{c.group} · {c.judgedOn === 'ftr' ? <b className="font-semibold text-emerald-800">on paying sellers: </b> : null}{c.why}</span>
               </td>
               <td className={tdn}>{inr(c.spend)}</td>
               <td className={tdn}>{num(c.signups)}</td>
@@ -335,7 +520,7 @@ function Campaigns({ a, params, link }: { a: LmAnalysis; params: Params; link: (
               <td className={tdn}>{pct(c.impressionShare)}</td>
               <td className={`${tdn} ${(c.lostBudget || 0) >= 0.1 ? 'font-semibold text-amber-800' : ''}`}>{pct(c.lostBudget)}</td>
               <td className={tdn}>{pct(c.lostRank)}</td>
-              <td className={`${tdn} text-slate-400`} title="Arrives with BigQuery access">—</td>
+              <td className={tdn} title={a.range.hasFtr ? `Spend ${day(a.range.ftrStart)}–${day(a.range.ftrEnd)} ÷ first recharges in those dates credited to this campaign (FTR AM)` : 'Arrives with BigQuery access'}>{a.range.hasFtr ? <>{cps(c.costPerFtr)}<span className="block text-xs text-slate-500">{c.ftr === null ? '' : `${num(c.ftr)} FTR${c.newFtr ? ` · ${num(c.newFtr)} new` : ''}`}</span><UtmBadge c={c} /></> : <span className="text-slate-400">—</span>}</td>
               <td className={tdn}><Chip cls={VERDICT[c.verdict]}>{c.verdict}</Chip></td>
             </tr>
           ))}
@@ -832,9 +1017,11 @@ function Tracking({ a }: { a: LmAnalysis }) {
           </div>
         </section>
       ))}
-      <section className="rounded-xl border border-dashed border-slate-300 bg-white p-5 text-sm text-slate-600">
-        <b>Coming with BigQuery:</b> first recharge (FTR) per campaign from UTM data, so each campaign is judged on paying sellers, not only sign-ups.
-      </section>
+      {a.range.hasFtr ? null : (
+        <section className="rounded-xl border border-dashed border-slate-300 bg-white p-5 text-sm text-slate-600">
+          <b>Coming with BigQuery:</b> first recharge (FTR) per campaign from UTM data, so each campaign is judged on paying sellers, not only sign-ups.
+        </section>
+      )}
     </>
   );
 }

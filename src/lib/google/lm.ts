@@ -14,6 +14,9 @@ export const LM_RULES = {
   cutMinSpend: 3000,        // a campaign spending this much in 7 days with ≤1 sign-up is a Cut
   costlyRatio: 2,           // cost per sign-up at 2× its group (Brand vs Brand, Non-brand vs Non-brand) is Costly
   costlyMinSpend: 5000,
+  ftrMinSpend: 15000,
+  utmLowVsTypical: 0.5,
+  utmHighVsTypical: 2.5,    // over 2.5× the usual rate: BigQuery credits it with sign-ups Google gives elsewhere, so FTR may be overcounted     // a campaign whose sign-ups reach BigQuery at under half the usual rate has undercounted FTR       // judged on paying sellers (FTR) once a campaign spent ₹15,000+ in the FTR window
   scaleRatio: 0.85,         // cheaper than 85% of its group's cost per sign-up …
   scaleLostBudget: 0.1,     // … and losing 10%+ of searches to budget: give it more
   termMinWaste: 500,        // a search term needs at least ₹500 (90 days) with no sign-ups to be called wasted …
@@ -55,6 +58,23 @@ export const COMPETITOR_NAMES = ['delhivery', 'dtdc', 'blue dart', 'bluedart', '
 
 // ---------- helpers ----------
 const n = (v: any) => { const x = Number(v); return isFinite(x) ? x : 0; };
+
+// Sign-up (register) UTM source/medium → channel, as seen in the BigQuery data.
+function ftrChannel(src: string, med: string): string {
+  if (src === 'google') return 'Google Ads';
+  if (src === 'facebook' || src === 'instagram' || src === 'meta' || src === 'fb' || src === 'ig') return 'Meta Ads';
+  if (src === 'bing') return 'Bing Ads';
+  if (src === 'chatgpt_ads') return 'ChatGPT Ads';
+  if (med === 'affiliate' || src === 'optimisemedia') return 'Affiliates';
+  if (src === 'chatgpt.com' || src === 'perplexity' || src === 'gemini') return 'AI chat (unpaid)';
+  if (src === 'organic' || src === 'organicuser' || src === 'seo' || src === 'sr-blog') return 'Organic & SEO';
+  if (src === 'shopify') return 'Shopify app';
+  if (src === 'channel_partner' || src === 'refer-n-earn') return 'Partners & referrals';
+  if (src === 'postship') return 'Tracking pages (Postship)';
+  if (src.indexOf('email') >= 0 || med === 'emails') return 'Email';
+  if (!src) return 'Unknown';
+  return 'Other';
+}
 const s = (v: any) => (v === null || v === undefined ? '' : String(v));
 const low = (v: any) => s(v).trim().toLowerCase();
 const key = (...p: any[]) => p.map(s).join('\u0001');
@@ -62,6 +82,8 @@ const safeDiv = (a: number, b: number) => (b > 0 ? a / b : null);
 const ymd = (d: Date) => d.toISOString().slice(0, 10);
 const addDays = (iso: string, k: number) => { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + k); return ymd(d); };
 const dateOf = (v: any) => s(v).slice(0, 10);
+const num0 = (v: number) => Math.round(v).toLocaleString('en-IN');
+const inr0 = (v: number) => '₹' + num0(v);
 
 export type Group = 'Brand' | 'Non-brand' | 'Competitor' | 'PMax' | 'App' | 'Display' | 'Other';
 export const WEB_GROUPS: Group[] = ['Brand', 'Non-brand', 'Competitor', 'PMax'];
@@ -90,7 +112,23 @@ export type LmCampaign = {
   groupCps: number | null; ratio: number | null;
   budget: number | null; impressionShare: number | null; lostBudget: number | null; lostRank: number | null;
   bidding: string; searchPartners: boolean;
+  // First recharge (from BigQuery), "FTR AM" like the Metabase report: first recharges that happened in the FTR window,
+  // credited to the sign-up UTM campaign whatever the sign-up date. newFtr = sign-ups in the window who recharged within 7 days.
+  ftrSignups: number; ftr: number | null; newFtr: number | null; ftrSpend: number; costPerFtr: number | null; ftrRate: number | null;
   verdict: CampaignVerdict; why: string; otherConversions: { action: string; conversions: number }[];
+  judgedOn: 'ftr' | 'signups'; excessWeek: number; groupCostPerFtr: number | null;
+  // UTM health: can this campaign's FTR (and keyword FTR) be trusted?
+  utm: LmUtm;
+};
+export type LmUtm = {
+  adsSignups: number;            // Google Ads sign-ups in the FTR window
+  utmSignups: number;            // BigQuery sign-ups with this campaign's UTM in the same window
+  capture: number | null;        // utmSignups ÷ adsSignups
+  vsTypical: number | null;      // capture ÷ the median capture of web campaigns
+  status: 'ok' | 'low' | 'none' | 'high' | 'unknown';
+  termPct: number | null;        // share of 90-day UTM sign-ups with a real keyword in utm_term
+  termIssue: string | null;      // e.g. 'utm_term is fixed to "Keyword"'
+  keywordFtrOk: boolean;         // keyword-level FTR can be used for this campaign
 };
 export type LmAdGroup = { campaign: string; name: string; spend: number; signups: number; cps: number | null; verdict: 'Best' | 'Keep' | 'Costly' | 'No sign-ups' | 'Too early'; why: string };
 export type LmTerm = { campaign: string; adGroup: string; term: string; keyword: string; matchType: string; cost: number; clicks: number; signups: number; cps: number | null; campaignCps: number | null; recentCost: number; recentClicks: number; intent: Intent | null; relevance: Relevance | null };
@@ -115,12 +153,14 @@ export type LmShare = { group: Group; spend: number; impressionShare: number | n
 export type LmMove = { from: string; to: string; amount: number; fromCps: number | null; toCps: number | null; extraSignups: number };
 export type LmFix = { section: SectionKey; title: string; detail: string; perWeek: number; kind: 'save' | 'grow' | 'fix' };
 export type LmCheck = { title: string; status: 'ok' | 'warn' | 'bad'; detail: string; rows?: { label: string; value: string }[] };
-export type SectionKey = 'overview' | 'impact' | 'campaigns' | 'keywords' | 'copy' | 'competitors' | 'budget' | 'tracking';
+export type SectionKey = 'overview' | 'impact' | 'campaigns' | 'keywords' | 'copy' | 'competitors' | 'budget' | 'landing' | 'tracking';
 
 export type LmAnalysis = {
-  range: { start: string; end: string; prevStart: string; prevEnd: string; detailDays: number; termDays: number; hasRecent: boolean };
-  totals: { spend: number; signups: number; cps: number | null; prevSpend: number; prevSignups: number; prevCps: number | null; appSpend: number };
-  mix: { group: Group; spend: number; share: number; signups: number; cps: number | null; campaigns: number }[];
+  range: { start: string; end: string; prevStart: string; prevEnd: string; detailDays: number; termDays: number; hasRecent: boolean; hasFtr: boolean; ftrStart: string; ftrEnd: string };
+  totals: { spend: number; signups: number; cps: number | null; prevSpend: number; prevSignups: number; prevCps: number | null; appSpend: number; ftr: number; newFtr: number; ftrSpend: number; ftrSignups: number; costPerFtr: number | null; ftrRate: number | null };
+  utmSummary: { median: number | null; low: number; none: number; high: number; keywordOk: number; keywordBad: number; spendLow: number };
+  ftrChannels: { channel: string; signups: number; ftr: number; newFtr: number; share: number }[];
+  mix: { group: Group; spend: number; share: number; signups: number; cps: number | null; campaigns: number; ftr: number; costPerFtr: number | null; ftrRate: number | null }[];
   campaigns: LmCampaign[];
   adGroups: Record<string, LmAdGroup[]>;
   terms: { wasted: LmTerm[]; wastedCost: number; words: LmWord[]; intents: LmIntent[]; winners: LmWinner[]; potential: LmTerm[]; byIntent: LmIntentGroup[]; labelled: boolean; unlabelledCost: number; covered: number; termSpend: number };
@@ -218,6 +258,50 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION, l
     x.is += n(r.impression_share); x.lb += n(r.lost_to_budget); x.lr += n(r.lost_to_rank); x.k += 1;
   });
 
+  // ----- first recharge (FTR) from BigQuery -----
+  // FTR AM (same as the Metabase report): first recharges that happened in the window, credited to the seller's
+  // sign-up (register) UTM campaign, whenever they signed up. Window: the latest 28 days that BigQuery has.
+  const ftrRows = t('ftr_daily');
+  const hasFtr = ftrRows.length > 0;
+  let ftrMax = '';
+  ftrRows.forEach((r) => { const d = dateOf(r.day); if (n(r.ftr_am) > 0 && d > ftrMax) ftrMax = d; });
+  const ftrEnd = ftrMax && ftrMax < end ? ftrMax : end, ftrStart = addDays(ftrEnd, -27);
+  const inFtr = (d: string) => d >= ftrStart && d <= ftrEnd;
+  const ftrAcc: Record<string, { signups: number; ftr: number; newFtr: number }> = {};
+  const chAcc: Record<string, { signups: number; ftr: number; newFtr: number }> = {};
+  ftrRows.forEach((r) => {
+    if (!inFtr(dateOf(r.day))) return;
+    let ch = ftrChannel(low(r.utm_source), low(r.utm_medium));
+    if (ch === 'Google Ads') ch = acc[s(r.utm_campaign)] ? 'Google Ads (this account)' : 'Google Ads (other accounts)';
+    const c = chAcc[ch] || (chAcc[ch] = { signups: 0, ftr: 0, newFtr: 0 });
+    c.signups += n(r.signups); c.ftr += n(r.ftr_am); c.newFtr += n(r.ftr_7d);
+    if (ch !== 'Google Ads (this account)') return;
+    const x = ftrAcc[s(r.utm_campaign)] || (ftrAcc[s(r.utm_campaign)] = { signups: 0, ftr: 0, newFtr: 0 });
+    x.signups += n(r.signups); x.ftr += n(r.ftr_am); x.newFtr += n(r.ftr_7d);
+  });
+  // Google Ads sign-ups in the same window, to check how many reach BigQuery with the campaign's UTM.
+  const adsFtrSu: Record<string, number> = {};
+  t('conversions_daily').forEach((r) => { if (isSignup(r.conversion_action) && inFtr(dateOf(r.date))) adsFtrSu[s(r.campaign)] = (adsFtrSu[s(r.campaign)] || 0) + n(r.conversions); });
+  // Keyword quality of utm_term per campaign (90 days, from BigQuery).
+  const termQ: Record<string, { su: number; real: number; distinct: number; top: string; topShare: number }> = {};
+  t('utm_quality_90d').forEach((r) => { const su = n(r.signups); termQ[s(r.utm_campaign)] = { su, real: n(r.real_term), distinct: n(r.distinct_terms), top: s(r.top_term), topShare: su ? n(r.top_term_signups) / su : 0 }; });
+  const hasTermQ = t('utm_quality_90d').length > 0;
+  // utm_term as written in the ads' final URLs (30 days, by spend).
+  const urlTerm: Record<string, Record<string, number>> = {};
+  t('ads_30d').forEach((r) => {
+    const u = s(r.final_url); if (!u) return;
+    const m = u.match(/[?&]utm_term=([^&#]*)/i);
+    const v = m ? decodeURIComponent(m[1].replace(/\+/g, ' ')) : '(missing)';
+    const x = urlTerm[s(r.campaign)] || (urlTerm[s(r.campaign)] = {});
+    x[v] = (x[v] || 0) + n(r.cost) + 0.01;
+  });
+  const topUrlTerm = (c: string) => { const x = urlTerm[c]; if (!x) return null; return Object.keys(x).sort((a, b) => x[b] - x[a])[0]; };
+  const chTotal = Object.keys(chAcc).reduce((z, k) => z + chAcc[k].ftr, 0);
+  const ftrChannels = Object.keys(chAcc).map((k) => ({ channel: k, signups: chAcc[k].signups, ftr: chAcc[k].ftr, newFtr: chAcc[k].newFtr, share: chTotal ? chAcc[k].ftr / chTotal : 0 }))
+    .filter((c) => c.ftr > 0 || c.signups > 0).sort((a, b) => b.ftr - a.ftr || b.signups - a.signups);
+  const ftrSpend: Record<string, number> = {};
+  t('campaigns_daily').forEach((r) => { if (inFtr(dateOf(r.date))) ftrSpend[s(r.campaign)] = (ftrSpend[s(r.campaign)] || 0) + n(r.cost); });
+
   const list = Object.keys(acc).map((k) => acc[k]).filter((a) => a.spend > 0);
   const groupTotals: Record<string, { spend: number; signups: number; campaigns: number }> = {};
   list.forEach((a) => {
@@ -226,6 +310,44 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION, l
     x.spend += a.spend; x.signups += a.signups; x.campaigns += 1;
   });
   const groupCps = (g: Group) => { const x = groupTotals[g]; return x ? safeDiv(x.spend, x.signups) : null; };
+
+  // Cost per FTR per group, for judging each campaign against its own group on paying sellers.
+  const ftrDays = Math.round((Date.parse(ftrEnd + 'T00:00:00Z') - Date.parse(ftrStart + 'T00:00:00Z')) / 86400000) + 1;
+  const gFtrAcc: Record<string, { spend: number; ftr: number }> = {};
+  list.forEach((a) => {
+    const g = groupOf(a.name, a.channel);
+    const x = gFtrAcc[g] || (gFtrAcc[g] = { spend: 0, ftr: 0 });
+    x.spend += ftrSpend[a.name] || 0; x.ftr += ftrAcc[a.name] ? ftrAcc[a.name].ftr : 0;
+  });
+  const groupFtrCost = (g: Group) => (gFtrAcc[g] && gFtrAcc[g].ftr > 0 ? gFtrAcc[g].spend / gFtrAcc[g].ftr : null);
+  // Sign-up → FTR rate across web campaigns: how many paying sellers a campaign's sign-ups would normally bring.
+  let webSu = 0, webF = 0;
+  list.forEach((a) => { if (WEB_GROUPS.indexOf(groupOf(a.name, a.channel)) >= 0 && ftrAcc[a.name]) { webSu += ftrAcc[a.name].signups; webF += ftrAcc[a.name].ftr; } });
+  const webFtrRate = webSu > 0 ? webF / webSu : 0;
+  // How many Google Ads sign-ups reach BigQuery with the campaign's UTM. BigQuery counts more than Google Ads
+  // (every registration vs Google's attributed OTP conversion), so only the ratio vs other campaigns matters.
+  const caps: number[] = [];
+  list.forEach((a) => { const g = groupOf(a.name, a.channel); const ad = adsFtrSu[a.name] || 0; if (WEB_GROUPS.indexOf(g) >= 0 && ad >= 30) caps.push((ftrAcc[a.name] ? ftrAcc[a.name].signups : 0) / ad); });
+  caps.sort((x, y) => x - y);
+  const capMedian = caps.length ? caps[Math.floor(caps.length / 2)] : null;
+  const utmOf = (name: string, g: Group): LmUtm => {
+    const ad = adsFtrSu[name] || 0, us = ftrAcc[name] ? ftrAcc[name].signups : 0;
+    const capture = ad > 0 ? us / ad : null;
+    const vs = capture !== null && capMedian ? capture / capMedian : null;
+    let status: LmUtm['status'] = 'unknown';
+    if (hasFtr && ad >= 20) status = us === 0 ? 'none' : vs !== null && vs < R.utmLowVsTypical ? 'low' : vs !== null && vs > R.utmHighVsTypical ? 'high' : 'ok';
+    else if (hasFtr && us > 0) status = 'ok';
+    const q = termQ[name];
+    const termPct = q && q.su ? q.real / q.su : null;
+    const ut = topUrlTerm(name);
+    let termIssue: string | null = null;
+    if (g === 'PMax') termIssue = 'Performance Max has no keywords';
+    else if (ut && ut !== '(missing)' && ut.indexOf('{') < 0) termIssue = `utm_term is fixed to "${ut}" in the ad URLs, not {keyword}`;
+    else if (ut === '(missing)') termIssue = 'utm_term is missing from the ad URLs';
+    else if (q && q.su >= 30 && q.distinct <= 2 && q.topShare >= 0.5) termIssue = `every sign-up has the same utm_term "${q.top}"`;
+    else if (termPct !== null && q && q.su >= 30 && termPct < 0.8) termIssue = `only ${Math.round(termPct * 100)}% of sign-ups carry a real keyword${q.top ? ` (most common: "${q.top}")` : ''}`;
+    return { adsSignups: ad, utmSignups: us, capture, vsTypical: vs, status, termPct, termIssue, keywordFtrOk: hasTermQ && !termIssue && termPct !== null && termPct >= 0.8 && status === 'ok' };
+  };
 
   const campaigns: LmCampaign[] = list.map((a) => {
     const g = groupOf(a.name, a.channel);
@@ -253,15 +375,70 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION, l
     } else if (ratio !== null && ratio >= 1.4) {
       verdict = 'Watch'; why = `${ratio.toFixed(1)}× the ${g} cost per sign-up.`;
     }
+    // With BigQuery FTR, campaigns with enough spend are judged on paying sellers instead of sign-ups.
+    const sVerdict = verdict, sWhy = why;
+    let excessWeek = verdict === 'Cut' ? a.spend : verdict === 'Costly' && gc ? Math.max(0, a.spend - a.signups * gc) : 0;
+    const sExcess = excessWeek;
+    let judgedOn: 'ftr' | 'signups' = 'signups';
+    const fa = ftrAcc[a.name];
+    const fs = ftrSpend[a.name] || 0;
+    const gF = groupFtrCost(g);
+    if (hasFtr && web && verdict !== 'Check tracking' && fs >= R.ftrMinSpend) {
+      judgedOn = 'ftr';
+      const f = fa ? fa.ftr : 0, su = fa ? fa.signups : 0;
+      const cpf = f > 0 ? fs / f : 0;
+      const wk = 7 / ftrDays;
+      // No paying seller is only a verdict with real evidence: spend worth 2 first recharges, or enough sign-ups to expect 3+.
+      if (f === 0 && gF && fs < 2 * gF && su * webFtrRate < 3) {
+        // Not enough spend yet to expect paying sellers: too early to cut on FTR.
+        verdict = 'Watch'; excessWeek = 0;
+        why = `No first recharge yet from ${inr0(fs)} and ${num0(su)} sign-ups over ${ftrDays} days; ${g} pays ${inr0(gF)} per first recharge, so it’s too early to call.`;
+      } else if (f === 0) {
+        verdict = 'Cut'; excessWeek = fs * wk;
+        why = `${inr0(fs)} over ${ftrDays} days and ${num0(su)} sign-ups, but no first recharge in that time (${gF ? `${g} pays ${inr0(gF)} per first recharge` : `no ${g} campaign brought a first recharge`}${su * webFtrRate >= 3 ? `; at the usual ${(webFtrRate * 100).toFixed(1)}% rate these sign-ups would bring about ${Math.round(su * webFtrRate)}` : ''}).`;
+      } else if (gF && cpf >= R.costlyRatio * gF) {
+        verdict = 'Costly'; excessWeek = Math.max(0, fs - f * gF) * wk;
+        why = `${inr0(cpf)} per first recharge vs ${inr0(gF)} for ${g} (${(cpf / gF).toFixed(1)}×).`;
+      } else if (gF && f >= 3 && cpf <= R.scaleRatio * gF && lostBudget !== null && lostBudget >= R.scaleLostBudget) {
+        verdict = 'Scale'; excessWeek = 0;
+        why = `${inr0(cpf)} per first recharge, cheaper than ${g} (${inr0(gF)}), and losing ${Math.round(lostBudget * 100)}% of searches to budget.`;
+      } else if (gF && cpf >= 1.4 * gF) {
+        verdict = 'Watch'; excessWeek = 0;
+        why = `${inr0(cpf)} per first recharge, ${(cpf / gF).toFixed(1)}× ${g} (${inr0(gF)}).`;
+      } else {
+        const was = verdict;
+        verdict = 'Keep'; excessWeek = 0;
+        why = (was === 'Cut' || was === 'Costly' || was === 'Watch' ? 'Sign-ups look costly, but ' : '') + `${inr0(cpf)} per first recharge is in line with ${g}${gF ? ` (${inr0(gF)})` : ''}.`;
+      }
+    }
+    // Undercounted UTM makes FTR look worse than it is: never cut, trim or watch on it; good FTR still stands.
+    const utm = utmOf(a.name, g);
+    if (judgedOn === 'ftr' && (utm.status === 'low' || utm.status === 'none') && (verdict === 'Cut' || verdict === 'Costly' || verdict === 'Watch')) {
+      judgedOn = 'signups'; verdict = sVerdict; why = sWhy; excessWeek = sExcess;
+      why = `FTR not used: only ${utm.status === 'none' ? 'no' : `${Math.round((utm.vsTypical || 0) * 100)}% of the usual share of`} sign-ups reach BigQuery with this campaign's UTM, so its FTR is undercounted. On sign-ups: ` + why;
+    } else if (judgedOn === 'ftr' && utm.status === 'high' && verdict === 'Scale') {
+      judgedOn = 'signups'; verdict = sVerdict === 'Scale' ? 'Scale' : 'Keep'; excessWeek = 0;
+      why = `Not scaled on FTR: BigQuery credits this campaign with ${(utm.vsTypical || 0).toFixed(1)}× the usual share of sign-ups, so its FTR may include sellers Google credits to other campaigns. ` + (sVerdict === 'Scale' ? 'On sign-ups: ' + sWhy : 'Keep for now.');
+    } else if (judgedOn === 'ftr' && utm.status === 'high') {
+      why += ` (BigQuery credits it with ${(utm.vsTypical || 0).toFixed(1)}× the usual share of sign-ups, so FTR may be overcounted.)`;
+    } else if (judgedOn === 'ftr' && utm.status === 'low') {
+      why += ` (FTR is probably undercounted: UTM reaches BigQuery for ${Math.round((utm.vsTypical || 0) * 100)}% of the usual share of sign-ups.)`;
+    }
     return {
-      name: a.name, group: g, channel: a.channel,
+      name: a.name, group: g, channel: a.channel, utm,
       spend: a.spend, signups: a.signups, conversions: a.conv, cps,
       prevSpend: a.pSpend, prevSignups: a.pSignups, prevCps: safeDiv(a.pSpend, a.pSignups),
       groupCps: gc, ratio,
       budget: st.daily_budget !== undefined && s(st.daily_budget) !== '' ? n(st.daily_budget) : null,
       impressionShare: sh ? sh.is / sh.k : null, lostBudget, lostRank: sh ? sh.lr / sh.k : null,
       bidding: s(st.bidding), searchPartners: s(st.search_partners) === 'yes',
-      verdict, why, otherConversions: other.slice(0, 4),
+      verdict, why, otherConversions: other.slice(0, 4), judgedOn, excessWeek, groupCostPerFtr: gF,
+      ftrSignups: ftrAcc[a.name] ? ftrAcc[a.name].signups : 0,
+      ftr: hasFtr ? (ftrAcc[a.name] ? ftrAcc[a.name].ftr : 0) : null,
+      newFtr: hasFtr ? (ftrAcc[a.name] ? ftrAcc[a.name].newFtr : 0) : null,
+      ftrSpend: ftrSpend[a.name] || 0,
+      costPerFtr: hasFtr && ftrAcc[a.name] && ftrAcc[a.name].ftr > 0 ? (ftrSpend[a.name] || 0) / ftrAcc[a.name].ftr : null,
+      ftrRate: hasFtr && ftrAcc[a.name] && ftrAcc[a.name].signups > 0 ? ftrAcc[a.name].ftr / ftrAcc[a.name].signups : null,
     };
   }).sort((x, y) => y.spend - x.spend);
   const byName: Record<string, LmCampaign> = {};
@@ -276,13 +453,26 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION, l
     prevSignups: webCampaigns.reduce((z, c) => z + c.prevSignups, 0),
     prevCps: null as number | null,
     appSpend: campaigns.filter((c) => c.group === 'App').reduce((z, c) => z + c.spend, 0),
+    ftr: 0, newFtr: 0, ftrSpend: 0, ftrSignups: 0, costPerFtr: null as number | null, ftrRate: null as number | null,
   };
+  const webFtr = webCampaigns.reduce((z, c) => z + (c.ftr || 0), 0);
+  const webFtrSpend = webCampaigns.reduce((z, c) => z + c.ftrSpend, 0);
+  const webFtrSignups = webCampaigns.reduce((z, c) => z + c.ftrSignups, 0);
+  totals.newFtr = webCampaigns.reduce((z, c) => z + (c.newFtr || 0), 0);
+  totals.ftr = webFtr; totals.ftrSpend = webFtrSpend; totals.ftrSignups = webFtrSignups;
+  totals.costPerFtr = hasFtr ? safeDiv(webFtrSpend, webFtr) : null;
+  totals.ftrRate = hasFtr ? safeDiv(webFtr, webFtrSignups) : null;
   totals.cps = safeDiv(totals.spend, totals.signups);
   totals.prevCps = safeDiv(totals.prevSpend, totals.prevSignups);
   const allSpend = campaigns.reduce((z, c) => z + c.spend, 0);
   const mix = (['Brand', 'Non-brand', 'Competitor', 'PMax', 'App', 'Display', 'Other'] as Group[])
     .filter((g) => groupTotals[g])
-    .map((g) => ({ group: g, spend: groupTotals[g].spend, share: allSpend ? groupTotals[g].spend / allSpend : 0, signups: groupTotals[g].signups, cps: WEB_GROUPS.indexOf(g) >= 0 ? groupCps(g) : null, campaigns: groupTotals[g].campaigns }));
+    .map((g) => {
+      const cs = campaigns.filter((c) => c.group === g);
+      const f = cs.reduce((z, c) => z + (c.ftr || 0), 0), fs = cs.reduce((z, c) => z + c.ftrSpend, 0), fu = cs.reduce((z, c) => z + c.ftrSignups, 0);
+      return { group: g, spend: groupTotals[g].spend, share: allSpend ? groupTotals[g].spend / allSpend : 0, signups: groupTotals[g].signups, cps: WEB_GROUPS.indexOf(g) >= 0 ? groupCps(g) : null, campaigns: groupTotals[g].campaigns,
+        ftr: f, costPerFtr: hasFtr ? safeDiv(fs, f) : null, ftrRate: hasFtr ? safeDiv(f, fu) : null };
+    });
 
   // ----- ad groups (7 days) -----
   const agAcc: Record<string, { campaign: string; name: string; spend: number; signups: number }> = {};
@@ -573,11 +763,8 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION, l
   // ----- budget: take from / give to (7 days) -----
   const takeFrom: { campaign: string; amount: number; why: string }[] = [];
   webCampaigns.forEach((c) => {
-    if (c.verdict === 'Cut') takeFrom.push({ campaign: c.name, amount: c.spend, why: c.why });
-    else if (c.verdict === 'Costly' && c.groupCps) {
-      const excess = c.spend - c.signups * c.groupCps;
-      if (excess > 0) takeFrom.push({ campaign: c.name, amount: excess, why: `${c.why} Bring it to the group average or move the extra.` });
-    }
+    if (c.verdict === 'Cut' && c.excessWeek > 0) takeFrom.push({ campaign: c.name, amount: c.excessWeek, why: c.why });
+    else if (c.verdict === 'Costly' && c.excessWeek > 0) takeFrom.push({ campaign: c.name, amount: c.excessWeek, why: `${c.why} Bring it to the group average or move the extra.` });
   });
   takeFrom.sort((a, b) => b.amount - a.amount);
   const freed = takeFrom.reduce((z, x) => z + x.amount, 0);
@@ -592,10 +779,34 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION, l
   const lostFromTake = takeFrom.reduce((z, x) => { const c = byName[x.campaign]; return z + (c && c.verdict === 'Cut' ? c.signups : 0); }, 0);
   const extraSignups = giveTo.reduce((z, g) => z + g.extraSignups, 0) - lostFromTake;
   const moves: LmMove[] = [];
+  const utmSummary = {
+    median: capMedian,
+    low: webCampaigns.filter((c) => c.utm.status === 'low').length,
+    none: webCampaigns.filter((c) => c.utm.status === 'none').length,
+    high: webCampaigns.filter((c) => c.utm.status === 'high').length,
+    keywordOk: webCampaigns.filter((c) => c.utm.keywordFtrOk).length,
+    keywordBad: webCampaigns.filter((c) => c.group !== 'PMax' && !!c.utm.termIssue).length,
+    spendLow: webCampaigns.filter((c) => c.utm.status === 'low' || c.utm.status === 'none').reduce((z, c) => z + c.ftrSpend, 0),
+  };
   const brandCapped = webCampaigns.filter((c) => c.group === 'Brand' && (c.lostBudget || 0) >= R.scaleLostBudget && c.cps !== null && c.groupCps !== null && c.cps <= c.groupCps * 1.2);
 
   // ----- tracking health -----
   const tracking: LmCheck[] = [];
+  const spendFtr = (c: LmCampaign) => c.ftrSpend;
+  const utmBad = webCampaigns.filter((c) => c.utm.status === 'low' || c.utm.status === 'none').sort((x, y) => spendFtr(y) - spendFtr(x));
+  if (hasFtr) tracking.push(utmBad.length
+    ? { title: 'UTM not reaching BigQuery (FTR undercounted)', status: 'bad', detail: `For these campaigns far fewer Google Ads sign-ups show up in BigQuery with the campaign's UTM than usual (typical: ${capMedian ? capMedian.toFixed(1) : '?'} BigQuery sign-ups per Google Ads sign-up). Their FTR is undercounted, so STARK does not cut or trim them on FTR. Usual causes: landing on www.shiprocket.in and the UTM being lost on the way to sign-up, a tracking template or final URL suffix overwriting the UTM, or a redirect.`,
+        rows: utmBad.map((c) => ({ label: c.name, value: `${num0(c.utm.adsSignups)} Google Ads sign-ups → ${num0(c.utm.utmSignups)} in BigQuery${c.utm.vsTypical !== null ? ` (${Math.round(c.utm.vsTypical * 100)}% of usual)` : ''} · ${inr0(c.ftrSpend)} spend` })) }
+    : { title: 'UTM reaches BigQuery for every web campaign', status: 'ok', detail: 'Each web campaign’s sign-ups show up in BigQuery with its UTM at a normal rate.' });
+  const utmHigh = webCampaigns.filter((c) => c.utm.status === 'high').sort((x, y) => spendFtr(y) - spendFtr(x));
+  if (hasFtr && utmHigh.length) tracking.push({ title: 'UTM credited far more than Google Ads (FTR may be overcounted)', status: 'warn',
+    detail: 'BigQuery gives these campaigns many more sign-ups than Google Ads does (over 2.5× the usual ratio). Often sellers who clicked several ads, or came back later, keep this campaign’s UTM. STARK does not scale them on FTR alone.',
+    rows: utmHigh.map((c) => ({ label: c.name, value: `${num0(c.utm.adsSignups)} Google Ads sign-ups → ${num0(c.utm.utmSignups)} in BigQuery (${(c.utm.vsTypical || 0).toFixed(1)}× usual) · ${inr0(c.ftrSpend)} spend` })) });
+  const kwBad = webCampaigns.filter((c) => c.utm.termIssue && c.group !== 'PMax' && c.ftrSpend > 0).sort((x, y) => spendFtr(y) - spendFtr(x));
+  if (hasFtr) tracking.push(kwBad.length
+    ? { title: 'Keyword (utm_term) not tracked properly', status: 'warn', detail: 'Keyword-level FTR is switched off for these campaigns until fixed. Fix: set utm_term={keyword} in the final URL or the campaign’s final URL suffix (not a fixed word).',
+        rows: kwBad.map((c) => ({ label: c.name, value: `${c.utm.termIssue} · ${inr0(c.ftrSpend)} spend` })) }
+    : { title: 'Keywords tracked in utm_term', status: 'ok', detail: 'Every Search campaign passes the real keyword in utm_term.' });
   const wrongGoal = webCampaigns.filter((c) => c.verdict === 'Check tracking');
   tracking.push(wrongGoal.length
     ? { title: 'Campaigns optimising for something other than sign-ups', status: 'bad', detail: 'Google counts these actions as conversions, so Smart Bidding chases them instead of sign-ups. If that isn’t intended (for example a re-activation campaign), set the campaign goal to the sign-up action only.',
@@ -659,8 +870,8 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION, l
   const fixes: LmFix[] = [];
   const wk = 7 / 30;
   const wkT = 7 / termDays;
-  webCampaigns.filter((c) => c.verdict === 'Cut').forEach((c) => fixes.push({ section: 'campaigns', kind: 'save', perWeek: c.spend, title: `Cut ${c.name}`, detail: c.why }));
-  webCampaigns.filter((c) => c.verdict === 'Costly').forEach((c) => fixes.push({ section: 'campaigns', kind: 'save', perWeek: Math.max(0, c.spend - c.signups * (c.groupCps || 0)), title: `Fix or trim ${c.name}`, detail: c.why }));
+  webCampaigns.filter((c) => c.verdict === 'Cut').forEach((c) => fixes.push({ section: 'campaigns', kind: 'save', perWeek: c.excessWeek, title: `Cut ${c.name}`, detail: c.why }));
+  webCampaigns.filter((c) => c.verdict === 'Costly').forEach((c) => fixes.push({ section: 'campaigns', kind: 'save', perWeek: c.excessWeek, title: `Fix or trim ${c.name}`, detail: c.why }));
   wrongGoal.forEach((c) => fixes.push({ section: 'tracking', kind: 'fix', perWeek: 0, title: `Check the conversion goal of ${c.name}`, detail: `₹${Math.round(c.spend).toLocaleString('en-IN')} this week. ${c.why}` }));
   if (wasted.length) fixes.push({ section: 'keywords', kind: 'save', perWeek: wastedCost * wkT, title: `Block ${wasted.length} search terms with no sign-ups`, detail: `₹${Math.round(wastedCost).toLocaleString('en-IN')} in ${termDays} days, ${R.termMinClicks}+ clicks each, no sign-ups, still spending.` });
   intents.filter((i) => i.name !== 'Rate calculator (mostly existing users)' && (i.cps === null || i.cps > 2 * (totals.cps || 0))).forEach((i) => fixes.push({ section: 'keywords', kind: 'save', perWeek: i.cost * wkT, title: `Block “${i.name}” searches`, detail: `${i.terms.length} searches, ₹${Math.round(i.cost).toLocaleString('en-IN')} in ${termDays} days, ${Math.round(i.signups)} sign-ups.` }));
@@ -683,11 +894,12 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION, l
     competitors: searches.filter((x) => x.inOtherCampaigns > 0).length,
     budget: takeFrom.length + giveTo.length + brandCapped.length,
     tracking: tracking.filter((c) => c.status !== 'ok').length,
+    landing: 0, // filled in by the page from the landing page analysis
   };
 
   return {
-    range: { start, end, prevStart, prevEnd, detailDays: 30, termDays, hasRecent: has90 },
-    totals, mix, campaigns, adGroups,
+    range: { start, end, prevStart, prevEnd, detailDays: 30, termDays, hasRecent: has90, hasFtr, ftrStart, ftrEnd },
+    totals, mix, ftrChannels, utmSummary, campaigns, adGroups,
     terms: { wasted, wastedCost, words: wordsOut.slice(0, 40), intents, winners, potential, byIntent, labelled, unlabelledCost, covered: terms.length, termSpend },
     keywords: { lowQuality, notRelevant, noSignups, duplicates, priority, count: keywords.length, spend: kwSpend },
     copy: { adGroups: copyGroups, weakAds, counts, strength },
