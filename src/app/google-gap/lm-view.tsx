@@ -622,12 +622,27 @@ function Copy({ a, link, all }: { a: LmAnalysis; link: (p: Params) => string; al
         <b> Low</b> = under half the ad group’s rate, <b>Best</b> = 1.5× or more. Replace Low lines with the angle of the Best ones.
       </p>
 
+      <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border-2 border-indigo-500 bg-indigo-50 p-5">
+        <div className="min-w-0 flex-1 text-sm text-indigo-950">
+          <p className="text-base font-semibold">Replace Low lines: send them for approval</p>
+          <ol className="mt-1 list-decimal pl-5">
+            <li>Open the rewrite page and add LM’s <b>approved offers</b> once (Claude only writes prices and claims from that list).</li>
+            <li>Click <b>Suggest</b> on an ad group (or <b>Suggest for all</b>): Claude writes 2–3 replacements per Low line.</li>
+            <li>Pick one per line and click <b>Send for approval</b>. It goes to the Approvals sheet; nothing changes until someone types Yes.</li>
+          </ol>
+        </div>
+        <Link href="/google-gap/assets?b=lm" className="rounded-md bg-indigo-600 px-5 py-3 text-sm font-semibold text-white hover:bg-indigo-700">Rewrite Low lines with Claude →</Link>
+      </section>
+
       <Card title="Ad groups with Low lines" sub="Biggest spend first. The Best lines in the same ad group show what works there.">
         {groups.length ? (
           <div className="flex flex-col gap-4">
             {groups.map((g) => (
               <div key={g.campaign + g.adGroup} className="rounded-lg border border-slate-200 p-3">
-                <p className="text-sm font-semibold">{g.adGroup} <span className="font-normal text-slate-500">· {g.campaign} · {inr(g.cost)} in 30 days</span></p>
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <p className="text-sm font-semibold">{g.adGroup} <span className="font-normal text-slate-500">· {g.campaign} · {inr(g.cost)} in 30 days</span></p>
+                  <Link href="/google-gap/assets?b=lm" className="text-xs font-semibold text-indigo-700 underline">Rewrite these with Claude →</Link>
+                </div>
                 <div className="mt-2 grid gap-3 md:grid-cols-2">
                   <div>
                     <p className="text-xs font-semibold uppercase text-red-700">Low: replace</p>
