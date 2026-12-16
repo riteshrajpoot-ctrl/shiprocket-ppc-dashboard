@@ -156,9 +156,12 @@ export function analyzeLanding(tabs: Tabs, a: LmAnalysis): LandingAnalysis {
     const c = byCamp[lc.campaign];
     const base = { capture: c.utm ? c.utm.capture : null, termPct: c.utm ? c.utm.termPct : null, signups: lc.signups, clicks: lc.clicks, days: 30 };
     // 1) UTM parameters STARK can fix itself.
+    // STARK only ever sets utm_term. A missing or different utm_campaign is flagged for a person to decide: changing it
+    // would move sign-ups and FTR between names in BigQuery and Metabase.
     const set: [string, string][] = [];
-    const wrongCamp = lc.pages.some((p) => !p.utmCampaign || p.utmCampaign !== lc.campaign);
-    if (wrongCamp) set.push(['utm_source', 'google'], ['utm_medium', 'cpc'], ['utm_campaign', lc.campaign]);
+    const wrongCamp = false;
+    const campOff = lc.pages.filter((p) => !p.utmCampaign || p.utmCampaign !== lc.campaign);
+    if (campOff.length) lc.suggestions.push({ key: 'camp|' + lc.campaign, severity: 'warn', title: `utm_campaign is ${campOff[0].utmCampaign ? `“${campOff[0].utmCampaign}”` : 'missing'}, not the campaign name`, detail: 'STARK does not change utm_campaign, because BigQuery and Metabase group sign-ups and FTR by it. Check by hand whether this is intended.' });
     const termBad = lc.group !== 'PMax' && (lc.pages.length ? lc.pages.some((p) => p.utmTerm.indexOf('{') < 0) : !!(c.utm && c.utm.termIssue && !/\{keyword\}/.test(c.utm.termIssue)));
     if (termBad) set.push(['utm_term', '{keyword}']);
     if (set.length) {

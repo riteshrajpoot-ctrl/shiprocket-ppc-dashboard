@@ -151,6 +151,9 @@ export type LmUtm = {
   termPct: number | null;        // share of 90-day UTM sign-ups with a real keyword in utm_term
   termIssue: string | null;      // e.g. 'utm_term is fixed to "Keyword"'
   keywordFtrOk: boolean;         // keyword-level FTR can be used for this campaign
+  currentUtm: string | null;     // UTMs now on the highest-spend ad URL (+ campaign URL suffix); null = ads not in the report
+  fixUtm: string | null;         // the corrected UTMs STARK would set (null = can't be fixed by URL)
+  fixNote: string | null;        // why it can't be fixed by URL
 };
 export type LmAdGroup = { campaign: string; name: string; spend: number; signups: number; cps: number | null; verdict: 'Best' | 'Keep' | 'Costly' | 'No sign-ups' | 'Too early'; why: string };
 export type LmTerm = { campaign: string; adGroup: string; term: string; keyword: string; matchType: string; cost: number; clicks: number; signups: number; cps: number | null; campaignCps: number | null; recentCost: number; recentClicks: number; intent: Intent | null; relevance: Relevance | null };
@@ -174,7 +177,8 @@ export type LmAd = { campaign: string; adGroup: string; adId: string; strength: 
 export type LmShare = { group: Group; spend: number; impressionShare: number | null; lostBudget: number | null; lostRank: number | null };
 export type LmMove = { from: string; to: string; amount: number; fromCps: number | null; toCps: number | null; extraSignups: number };
 export type LmFix = { section: SectionKey; title: string; detail: string; perWeek: number; kind: 'save' | 'grow' | 'fix' };
-export type LmCheck = { title: string; status: 'ok' | 'warn' | 'bad'; detail: string; rows?: { label: string; value: string }[] };
+export type LmFixProposal = { campaign: string; kind: 'utm'; oldValue: string; newValue: string; reason: string };
+export type LmCheck = { title: string; status: 'ok' | 'warn' | 'bad'; detail: string; rows?: { label: string; value: string; fix?: LmFixProposal; note?: string }[] };
 export type SectionKey = 'overview' | 'impact' | 'campaigns' | 'keywords' | 'copy' | 'competitors' | 'budget' | 'landing' | 'opportunities' | 'utm' | 'tracking';
 
 export type LmAnalysis = {
@@ -322,6 +326,20 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION, l
     x[v] = (x[v] || 0) + n(r.cost) + 0.01;
   });
   const topUrlTerm = (c: string) => { const x = urlTerm[c]; if (!x) return null; return Object.keys(x).sort((a, b) => x[b] - x[a])[0]; };
+  // Full UTM set now in use per campaign: the highest-spend ad URL's utm_* params, overridden by the campaign URL suffix.
+  const UTM_ORDER = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'];
+  const utmParams = (q: string) => { const o: Record<string, string> = {}; q.split('&').forEach((x) => { const i = x.indexOf('='); if (i > 0) { const k = x.slice(0, i).toLowerCase(); if (UTM_ORDER.indexOf(k) >= 0) { let v = x.slice(i + 1); try { v = decodeURIComponent(v.replace(/\+/g, ' ')); } catch {} o[k] = v; } } }); return o; };
+  const topUrl: Record<string, { url: string; cost: number }> = {};
+  t('ads_30d').forEach((r) => { const u = s(r.final_url), c = s(r.campaign); if (!u) return; const cost = n(r.cost); if (!topUrl[c] || cost > topUrl[c].cost) topUrl[c] = { url: u, cost }; });
+  const suffixOf: Record<string, string> = {};
+  t('campaign_urls').forEach((r) => { suffixOf[s(r.campaign)] = s(r.final_url_suffix); });
+  const utmNow = (c: string): Record<string, string> | null => {
+    if (!topUrl[c] && !suffixOf[c]) return null;
+    const q = topUrl[c] ? (topUrl[c].url.split('#')[0].split('?')[1] || '') : '';
+    return { ...utmParams(q), ...utmParams(suffixOf[c] || '') };
+  };
+  const utmString = (o: Record<string, string>) => UTM_ORDER.filter((k) => o[k]).map((k) => `${k}=${o[k]}`).join('&');
+  const okVal = (v: string) => !!v && !/[\s"'<>]/.test(v) && v.length <= 120;
   // Non-Google sellers by the team's own CHANNEL label (same split as the Metabase reports): Android app, iOS app,
   // Direct, SEO, Other organic, Meta, Bing, Affiliates… Google stays split by account from the UTM above.
   if (teamCh) t('ftr_channels_daily').forEach((r) => {
@@ -399,7 +417,24 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION, l
     else if (ut === '(missing)') termIssue = 'utm_term is missing from the ad URLs';
     else if (q && q.su >= 30 && q.distinct <= 2 && q.topShare >= 0.5) termIssue = `every sign-up has the same utm_term "${q.top}"`;
     else if (termPct !== null && q && q.su >= 30 && termPct < 0.8) termIssue = `only ${Math.round(termPct * 100)}% of sign-ups carry a real keyword${q.top ? ` (most common: "${q.top}")` : ''}`;
-    return { adsSignups: ad, utmSignups: us, capture, baseCapture, vsTypical: vs, since, status, termPct, termIssue, keywordFtrOk: hasTermQ && !termIssue && termPct !== null && termPct >= 0.8 && status === 'ok' };
+    // The fix: keep what's right, set the standard values for what's missing or wrong, and utm_term={keyword}.
+    const now = utmNow(name);
+    let fixUtm: string | null = null, fixNote: string | null = null;
+    if (termIssue && g !== 'PMax') {
+      if (now && now.utm_term && now.utm_term.toLowerCase() === '{keyword}') fixNote = 'The ad URLs already use {keyword}. AI Max matches without a keyword leave it unfilled, so this can’t be fixed by URL.';
+      else {
+        // Only utm_term changes. utm_source, utm_medium, utm_campaign and utm_content keep their exact current values
+        // (BigQuery and the Metabase reports group by them), even if they look non-standard.
+        const want: Record<string, string> = { ...(now || {}) };
+        Object.keys(want).forEach((k) => { want[k] = want[k].replace(/ /g, '%20'); });
+        want.utm_term = '{keyword}';
+        fixUtm = now ? utmString(want) : 'utm_term={keyword}';
+        if (now && now.utm_campaign !== undefined && now.utm_campaign !== name) fixNote = `Note: utm_campaign is “${now.utm_campaign}”, not the campaign name. STARK leaves it as it is; change it by hand only if you mean to.`;
+        else if (now && !now.utm_campaign) fixNote = 'Note: these ads carry no utm_campaign. STARK leaves that as it is; add it by hand only if you mean to.';
+      }
+    }
+    return { adsSignups: ad, utmSignups: us, capture, baseCapture, vsTypical: vs, since, status, termPct, termIssue, keywordFtrOk: hasTermQ && !termIssue && termPct !== null && termPct >= 0.8 && status === 'ok',
+      currentUtm: now ? utmString(now) || '(no UTMs)' : null, fixUtm, fixNote };
   };
 
   const campaigns: LmCampaign[] = list.map((a) => {
@@ -851,7 +886,8 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION, l
   const kwBad = webCampaigns.filter((c) => c.utm.termIssue && c.group !== 'PMax' && c.ftrSpend > 0).sort((x, y) => spendFtr(y) - spendFtr(x));
   if (hasFtr) tracking.push(kwBad.length
     ? { title: 'Keyword (utm_term) not tracked properly', status: 'warn', detail: 'Keyword-level FTR is switched off for these campaigns until fixed. Fix: set utm_term={keyword} in the final URL or the campaign’s final URL suffix (not a fixed word).',
-        rows: kwBad.map((c) => ({ label: c.name, value: `${c.utm.termIssue} · ${inr0(c.ftrSpend)} spend` })) }
+        rows: kwBad.map((c) => ({ label: c.name, value: `${c.utm.termIssue} · ${inr0(c.ftrSpend)} spend`, note: c.utm.fixNote || undefined,
+          fix: c.utm.fixUtm ? { campaign: c.name, kind: 'utm' as const, oldValue: c.utm.currentUtm || '(ad URLs not in the report: the script reads them live)', newValue: c.utm.fixUtm, reason: `Tracking health: ${c.utm.termIssue}` } : undefined })) }
     : { title: 'Keywords tracked in utm_term', status: 'ok', detail: 'Every Search campaign passes the real keyword in utm_term.' });
   const wrongGoal = webCampaigns.filter((c) => c.verdict === 'Check tracking');
   tracking.push(wrongGoal.length

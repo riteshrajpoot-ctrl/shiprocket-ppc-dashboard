@@ -18,6 +18,7 @@ import { getKeywordTrends } from '../../lib/stark/keyword-trends';
 import { listUtmLinks, type UtmLink } from '../../lib/stark/utm-links';
 import UtmBuilder, { type UtmPage } from '../../components/utm-builder';
 import CompIdeas from '../../components/comp-ideas';
+import UtmFixRows from '../../components/utm-fix-rows';
 import { getIntelligence } from '../../lib/competitors';
 import { getUsps, type UspResult } from '../../lib/competitors/usp';
 import { recentHighlights, getCompIdeas, type Highlight, type CompIdeasResult } from '../../lib/competitors/lm-highlights';
@@ -202,7 +203,7 @@ export default async function LmGoogleView({ business, searchParams }: { busines
   }
   let urlFixes: UrlFix[] = [];
   let urlNote = '';
-  if (section === 'landing') {
+  if (section === 'landing' || section === 'tracking') {
     try { urlFixes = await listUrlFixes('lm'); } catch (e) { urlNote = (e as Error).message; }
   }
   let comp: CompData | null = null;
@@ -278,7 +279,7 @@ export default async function LmGoogleView({ business, searchParams }: { busines
                 <UtmBuilder business="lm" campaigns={data.utm.campaigns} pages={data.utm.pages} log={data.utm.log} />
               </Card>
             )}
-            {section === 'tracking' && <><AlertsBanner alerts={data.alerts || []} full /><Tracking a={a} /></>}
+            {section === 'tracking' && <><AlertsBanner alerts={data.alerts || []} full /><Tracking a={a} fixes={urlFixes} /></>}
           </main>
         </div>
       </div>
@@ -1226,7 +1227,10 @@ function Budget({ a }: { a: LmAnalysis }) {
   );
 }
 
-function Tracking({ a }: { a: LmAnalysis }) {
+function Tracking({ a, fixes = [] }: { a: LmAnalysis; fixes?: UrlFix[] }) {
+  // Campaigns with a UTM fix already on its way (sent, in the sheet or applied).
+  const proposed: Record<string, string> = {};
+  fixes.forEach((f) => { if (f.kind === 'utm' && ['rejected', 'skipped', 'error'].indexOf(f.status) < 0 && !proposed[f.campaign]) proposed[f.campaign] = f.status === 'applied' ? 'applied' : f.status === 'awaiting' ? 'in the Approvals sheet' : 'sent for approval'; });
   const ICON = { ok: '✓', warn: '!', bad: '✕' } as const;
   const TONE = { ok: 'bg-emerald-100 text-emerald-800', warn: 'bg-amber-100 text-amber-900', bad: 'bg-red-100 text-red-800' } as const;
   return (
@@ -1238,7 +1242,9 @@ function Tracking({ a }: { a: LmAnalysis }) {
             <div className="min-w-0 flex-1">
               <h2 className="font-semibold">{c.title}</h2>
               <p className="text-sm text-slate-600">{c.detail}</p>
-              {c.rows && c.rows.length ? (
+              {c.rows && c.rows.some((r) => r.fix || r.note) ? (
+                <UtmFixRows business="lm" rows={c.rows} proposed={proposed} />
+              ) : c.rows && c.rows.length ? (
                 <dl className="mt-2 divide-y divide-slate-100 text-sm">
                   {c.rows.map((r, j) => (
                     <div key={j} className="flex flex-wrap justify-between gap-2 py-1.5">
