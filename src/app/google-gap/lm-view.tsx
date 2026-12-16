@@ -18,6 +18,8 @@ import { getKeywordTrends } from '../../lib/stark/keyword-trends';
 import { listUtmLinks, type UtmLink } from '../../lib/stark/utm-links';
 import UtmBuilder, { type UtmPage } from '../../components/utm-builder';
 import CompIdeas from '../../components/comp-ideas';
+import { NotApplicable, HiddenList } from '../../components/not-applicable';
+import { listDismissed, dismissKey, type Dismissed } from '../../lib/stark/dismissed';
 import UtmFixRows from '../../components/utm-fix-rows';
 import { getIntelligence } from '../../lib/competitors';
 import { getUsps, type UspResult } from '../../lib/competitors/usp';
@@ -213,6 +215,18 @@ export default async function LmGoogleView({ business, searchParams }: { busines
     try { comp.usps = await getUsps('lm'); } catch {}
     try { comp.ideas = await getCompIdeas('lm'); } catch {}
   }
+  // Ideas marked "Not applicable" (live from the database): hidden everywhere on the Opportunities tab.
+  let hidden: Dismissed[] = [];
+  try { hidden = await listDismissed('lm'); } catch {}
+  const hid = new Set(hidden.map((h) => h.key));
+  const shown = (kind: string, key: string) => !hid.has(dismissKey(kind, key));
+  const opps: LmOpps | null = data.opps ? {
+    ...data.opps,
+    ideas: data.opps.ideas.filter((x) => shown('idea', x.key)),
+    risingTerms: data.opps.risingTerms.filter((x) => shown('term', x.term)),
+    market: { ...data.opps.market, rising: data.opps.market.rising.filter((k) => shown('keyword', k.keyword)), falling: data.opps.market.falling.filter((k) => shown('keyword', k.keyword)), untapped: data.opps.market.untapped.filter((k) => shown('keyword', k.keyword)) },
+  } : null;
+  if (opps) a.counts.opportunities = opps.ideas.length;
   const impact = section === 'impact' ? await loadLmImpact() : null;
   const savings = section === 'impact' ? await loadSavings(searchParams) : null;
   const all = searchParams.all === '1';
@@ -273,7 +287,7 @@ export default async function LmGoogleView({ business, searchParams }: { busines
             {section === 'competitors' && <Competitors a={a} />}
             {section === 'budget' && <Budget a={a} />}
             {section === 'landing' && data.landing && <Landing a={a} l={data.landing} fixes={urlFixes} note={urlNote} />}
-            {section === 'opportunities' && data.opps && <Opportunities o={data.opps} a={a} comp={comp} />}
+            {section === 'opportunities' && opps && <Opportunities o={opps} a={a} comp={comp} hidden={hidden} />}
             {section === 'utm' && data.utm && (
               <Card title="UTM builder" sub="Make the tracking link for a new campaign. It uses the same source and medium values as the existing data, names the campaign the way the account does, and adds utm_term={keyword} for Search, so sign-ups and first recharges are credited to the right campaign and keyword from day one.">
                 <UtmBuilder business="lm" campaigns={data.utm.campaigns} pages={data.utm.pages} log={data.utm.log} />
@@ -342,9 +356,9 @@ function Spark({ months }: { months: [string, number][] }) {
   return <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} aria-hidden="true"><polyline points={pts} fill="none" stroke="currentColor" strokeWidth="1.5" className="text-indigo-500" /></svg>;
 }
 
-function MarketTable({ rows }: { rows: MarketKw[] }) {
+function MarketTable({ rows, dismissable }: { rows: MarketKw[]; dismissable?: boolean }) {
   return (
-    <Table head={['Keyword', 'Searches / month', 'Last 3 vs prior 3 months', '12 months', 'Top-of-page bid', 'Competition', 'We bid?']}>
+    <Table head={['Keyword', 'Searches / month', 'Last 3 vs prior 3 months', '12 months', 'Top-of-page bid', 'Competition', 'We bid?', ...(dismissable ? [''] : [])]}>
       {rows.map((k) => (
         <tr key={k.keyword} className="border-b border-slate-100">
           <td className={td}>{k.keyword}</td><td className={tdn}>{num(k.avg)}</td>
@@ -353,6 +367,7 @@ function MarketTable({ rows }: { rows: MarketKw[] }) {
           <td className={tdn}>{k.lowBid || k.highBid ? `${k.lowBid ? inr(k.lowBid) : '?'}–${k.highBid ? inr(k.highBid) : '?'}` : '—'}</td>
           <td className={td}>{k.competition ? k.competition.toLowerCase() : '—'}</td>
           <td className={td}>{k.ours ? 'Yes' : <span className="font-semibold text-indigo-800">No</span>}</td>
+          {dismissable ? <td className={td}><NotApplicable business="lm" kind="keyword" itemKey={k.keyword} label={k.keyword} small /></td> : null}
         </tr>
       ))}
     </Table>
@@ -361,7 +376,7 @@ function MarketTable({ rows }: { rows: MarketKw[] }) {
 
 type CompData = { highlights: Highlight[]; usps: UspResult | null; ideas: CompIdeasResult | null; trackerRun: string; note: string };
 
-function Opportunities({ o, a, comp }: { o: LmOpps; a: LmAnalysis; comp: CompData | null }) {
+function Opportunities({ o, a, comp, hidden }: { o: LmOpps; a: LmAnalysis; comp: CompData | null; hidden: Dismissed[] }) {
   const maxG = Math.max(0.01, ...o.themes.map((t) => Math.abs(t.growth || 0)));
   return (
     <>
@@ -374,7 +389,10 @@ function Opportunities({ o, a, comp }: { o: LmOpps; a: LmAnalysis; comp: CompDat
                 <p className="text-sm text-slate-700">{x.why}</p>
                 {x.keywords.length ? <p className="text-xs text-slate-600"><b>Keywords:</b> {x.keywords.slice(0, 10).join(' · ')}</p> : null}
                 <p className="text-xs text-slate-600"><b>Budget:</b> {x.budget} · <b>Expect:</b> {x.expect}</p>
-                {x.utm ? <Link href={`/google-gap?b=lm&s=utm&type=${encodeURIComponent(x.utm.type)}&theme=${encodeURIComponent(x.utm.theme)}&format=${encodeURIComponent(x.utm.format)}`} className="self-start text-sm font-semibold text-indigo-800 underline">Make its tracking link →</Link> : null}
+                <div className="mt-auto flex flex-wrap items-center justify-between gap-2">
+                  {x.utm ? <Link href={`/google-gap?b=lm&s=utm&type=${encodeURIComponent(x.utm.type)}&theme=${encodeURIComponent(x.utm.theme)}&format=${encodeURIComponent(x.utm.format)}`} className="text-sm font-semibold text-indigo-800 underline">Make its tracking link →</Link> : <span />}
+                  <NotApplicable business="lm" kind="idea" itemKey={x.key} label={x.title} />
+                </div>
               </div>
             ))}
           </div>
@@ -404,8 +422,8 @@ function Opportunities({ o, a, comp }: { o: LmOpps; a: LmAnalysis; comp: CompDat
         {o.risingTerms.length ? (
           <>
             <p className="mb-1 mt-4 text-sm font-semibold">Fastest-rising searches</p>
-            <Table head={['Search', 'Theme', 'Impressions / week now', 'Before']}>
-              {o.risingTerms.map((x) => <tr key={x.term} className="border-b border-slate-100"><td className={td}>{x.term}</td><td className={td}>{x.theme}</td><td className={tdn}>{num(x.recent)}</td><td className={tdn}>{x.base ? num(x.base) : 'new'}</td></tr>)}
+            <Table head={['Search', 'Theme', 'Impressions / week now', 'Before', '']}>
+              {o.risingTerms.map((x) => <tr key={x.term} className="border-b border-slate-100"><td className={td}>{x.term}</td><td className={td}>{x.theme}</td><td className={tdn}>{num(x.recent)}</td><td className={tdn}>{x.base ? num(x.base) : 'new'}</td><td className={td}><NotApplicable business="lm" kind="term" itemKey={x.term} label={x.term} small /></td></tr>)}
             </Table>
           </>
         ) : null}
@@ -414,9 +432,9 @@ function Opportunities({ o, a, comp }: { o: LmOpps; a: LmAnalysis; comp: CompDat
       <Card title="The market: Google Keyword Planner" sub={o.has.market ? `India, Google Search, monthly searches for the last 12 months (updated ${o.market.fetchedAt ? new Date(o.market.fetchedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '—'}). Bid range = what advertisers pay for the top of the page, the closest public signal of competitor bids.` : 'Waiting for the weekly n8n Keyword Planner job (see setup). It pulls 12 months of search volume and bid ranges for your keywords, gap searches, competitor names and new ideas.'}>
         {o.has.market ? (
           <div className="flex flex-col gap-4">
-            {o.market.rising.length ? <div><p className="mb-1 text-sm font-semibold text-emerald-800">Growing in the industry</p><MarketTable rows={o.market.rising} /></div> : null}
+            {o.market.rising.length ? <div><p className="mb-1 text-sm font-semibold text-emerald-800">Growing in the industry</p><MarketTable rows={o.market.rising} dismissable /></div> : null}
             {o.market.falling.length ? <div><p className="mb-1 text-sm font-semibold text-red-800">Shrinking in the industry</p><MarketTable rows={o.market.falling} /></div> : null}
-            {o.market.untapped.length ? <div><p className="mb-1 text-sm font-semibold">Big keywords we don’t bid on</p><MarketTable rows={o.market.untapped} /></div> : null}
+            {o.market.untapped.length ? <div><p className="mb-1 text-sm font-semibold">Big keywords we don’t bid on</p><MarketTable rows={o.market.untapped} dismissable /></div> : null}
           </div>
         ) : null}
       </Card>
@@ -458,13 +476,15 @@ function Opportunities({ o, a, comp }: { o: LmOpps; a: LmAnalysis; comp: CompDat
           </div>
         ) : comp && !comp.note ? <Empty>No competitor ads in the tracker for LM yet.</Empty> : null}
         {comp && comp.usps ? <p className="mt-2 text-xs text-slate-500">USPs written {new Date(comp.usps.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}. Refresh them in <a href="/competitors?b=lm" className="underline">Competitor View</a>.</p> : null}
-        {comp && comp.highlights.length ? <div className="mt-4 border-t border-slate-100 pt-3"><CompIdeas business="lm" initial={comp.ideas} trackerRun={comp.trackerRun} /></div> : null}
+        {comp && comp.highlights.length ? <div className="mt-4 border-t border-slate-100 pt-3"><CompIdeas business="lm" initial={comp.ideas} trackerRun={comp.trackerRun} hiddenKeys={hidden.filter((h) => h.kind === 'comp').map((h) => h.key)} /></div> : null}
       </Card>
 
       <Card title="Competitor names in search" sub="No tool can show a competitor’s actual bids. Closest signals: search demand and top-of-page bid ranges for their names (Keyword Planner), and who you meet in auctions.">
         {o.market.competitors.length ? <MarketTable rows={o.market.competitors} /> : <Empty>Competitor keyword volumes arrive with the Keyword Planner job.</Empty>}
         <Link href="/google-gap?b=lm&s=competitors" className="mt-2 inline-block text-sm font-semibold text-indigo-800 underline">Open Competitors & auctions →</Link>
       </Card>
+
+      <HiddenList business="lm" items={hidden} />
     </>
   );
 }

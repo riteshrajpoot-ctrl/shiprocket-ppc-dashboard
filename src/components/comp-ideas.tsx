@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { NotApplicable } from './not-applicable';
 
 type Idea = { type: string; title: string; why: string; action: string; evidence: string[]; headlines: string[] };
 type Result = { createdAt: string; trackerRun: string; ideas: Idea[] };
@@ -9,12 +10,16 @@ const TYPE: Record<string, string> = { 'Ad copy': 'bg-violet-100 text-violet-800
 const ist = (iso: string) => new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
 
 // "Ideas for us": Claude reads the competitors' newest ads and USPs next to our Google data. Saved; Refresh asks again.
-export default function CompIdeas({ business, initial, trackerRun }: { business: string; initial: Result | null; trackerRun: string }) {
+// Same matching as lib/stark/dismissed.ts dismissKey('comp', title): words, lower case, any order.
+const compKey = (t: string) => 'comp:' + String(t || '').toLowerCase().replace(new RegExp('[^\\p{L}\\p{N}]+', 'gu'), ' ').trim().split(/\s+/).filter(Boolean).sort().join(' ');
+
+export default function CompIdeas({ business, initial, trackerRun, hiddenKeys = [] }: { business: string; initial: Result | null; trackerRun: string; hiddenKeys?: string[] }) {
   const [data, setData] = useState<Result | null>(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState('');
   const router = useRouter();
+  const ideas = data ? data.ideas.filter((x) => !hiddenKeys.includes(compKey(x.title))) : [];
   const outdated = !!data && !!trackerRun && Date.parse(trackerRun) > Date.parse(data.trackerRun);
 
   async function run() {
@@ -39,14 +44,15 @@ export default function CompIdeas({ business, initial, trackerRun }: { business:
       {data ? <p className="text-xs text-slate-500">Written {ist(data.createdAt)} from the tracker run of {ist(data.trackerRun)}.</p> : <p className="text-sm text-slate-600">Claude reads the competitors’ newest ads and top USPs next to our auctions, competitor searches, Keyword Planner and approved offers, and suggests 3 to 5 responses. Every idea points to a real ad or USP above.</p>}
       {outdated ? <p className="rounded-md border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">Newer competitor ads are in. Click Refresh ideas.</p> : null}
       {error ? <p className="text-sm text-red-700">{error}</p> : null}
-      {data && data.ideas.length ? (
+      {data && ideas.length ? (
         <ol className="flex flex-col gap-3">
-          {data.ideas.map((x, i) => (
+          {ideas.map((x, i) => (
             <li key={i} className="rounded-lg border border-slate-200 p-3">
               <div className="flex flex-wrap items-center gap-2">
                 <span className={`rounded px-1.5 py-0.5 text-[11px] font-bold ${TYPE[x.type] || 'bg-slate-100 text-slate-700'}`}>{x.type}</span>
                 <span className="font-semibold">{x.title}</span>
                 <span className="text-xs text-slate-500">based on {x.evidence.join(', ')}</span>
+                <span className="ml-auto"><NotApplicable business={business} kind="comp" itemKey={x.title} label={x.title} small /></span>
               </div>
               <p className="mt-1 text-sm text-slate-700">{x.why}</p>
               <p className="mt-1 text-sm"><b>Do this week:</b> {x.action}</p>

@@ -3,6 +3,7 @@ import { Inter } from 'next/font/google'
 import './globals.css'
 import Sidebar from '@/components/sidebar-nav'
 import MainWrapper from '@/components/main-wrapper'
+import DailyCheckin from '@/components/daily-checkin'
 
 const inter = Inter({ subsets: ['latin'] })
 
@@ -19,6 +20,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           <Sidebar />
           <MainWrapper>{children}</MainWrapper>
         </div>
+        <DailyCheckin />
       </body>
     </html>
   )
