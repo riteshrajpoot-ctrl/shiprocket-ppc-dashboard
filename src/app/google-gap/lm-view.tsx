@@ -184,7 +184,7 @@ const loadLm = unstable_cache(async () => {
   const utm = { campaigns: a.campaigns.map((c) => c.name), pages: utmPages, log };
   a.counts.tracking += alerts.filter((x) => x.section === 'tracking').length;
   return { receivedAt: snap.receivedAt, generatedAt: snap.generatedAt, signupAction, labelStatus, a, landing, alerts, opps, gaps, utm };
-}, ['lm-google-analysis-v8-gaps'], { revalidate: 3600, tags: ['google-gap'] });
+}, ['lm-google-analysis-v9-gaps'], { revalidate: 3600, tags: ['google-gap'] });
 
 export default async function LmGoogleView({ business, searchParams }: { business: Business; searchParams: Params }) {
   let data;
@@ -386,22 +386,28 @@ type CompData = { highlights: Highlight[]; usps: UspResult | null; ideas: CompId
 
 function GapsCard({ g }: { g: LmGaps | null }) {
   const pct = (v: number | null) => (v === null ? '' : `${v >= 0 ? '+' : '−'}${Math.abs(Math.round(v * 100))}%`);
-  const sub = g && g.nbAvg ? `Keyword Planner keywords you don’t bid on (not even as a close variant), seller searches only, placed in the ad group they’re closest to. Shown only when the estimated cost per first recharge is at or below the Non-brand average (${inr(g.nbAvg)}). Estimate = that campaign’s cost per FTR × the keyword’s expected click price ÷ what the campaign pays per click today.` : 'Keyword Planner keywords you don’t bid on, judged on estimated cost per first recharge.';
+  const sub = <>Two kinds of missing keyword, each added to the ad group of its own theme (a courier keyword only into a Courier campaign, a Flipkart keyword only into a Flipkart campaign): <b>Your search terms</b> that already brought sign-ups through another keyword’s broad or phrase match, and <b>Keyword Planner</b> searches you never showed for. Shown only when the estimated cost per first recharge is at or below the Non-brand average{g && g.nbAvg ? ` (${inr(g.nbAvg)})` : ''}. Action: add them as exact keywords in that ad group; its existing ads already fit the theme.</>;
   return (
     <Card title="1 · Missing keywords in your ad groups" sub={sub}>
       {g && g.rows.length ? (
-        <Table head={['Campaign › ad group', 'Add these keywords', 'Evidence', 'Est. cost / FTR', '']}>
+        <Table head={['Campaign › ad group', 'Add as exact keywords', 'Why this ad group', 'Est. cost / FTR', '']}>
           {g.rows.map((r) => (
             <tr key={r.campaign + r.adGroup} className="border-b border-slate-100">
               <td className={td}><p className="font-semibold">{r.campaign}</p><p className="text-xs text-slate-500">› {r.adGroup}{r.closeTo ? ` (e.g. “${r.closeTo}”)` : ''}</p></td>
               <td className={td}>
-                <div className="flex flex-col gap-1.5">
+                <div className="flex flex-col gap-2">
                   {r.keywords.map((k) => (
-                    <div key={k.keyword} className="flex flex-wrap items-center gap-2">
-                      <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-sm font-semibold text-indigo-900">{k.keyword}</span>
-                      <span className="text-xs tabular-nums text-slate-600">{num(k.avg)}/mo{k.growth !== null ? <> · <b className={k.growth >= 0 ? 'text-emerald-700' : 'text-red-700'}>{pct(k.growth)}</b> {k.growthBasis === 'year' ? 'vs last year' : 'vs 3 months before'}</> : null}{k.variants ? ` · +${k.variants} close variant${k.variants > 1 ? 's' : ''}` : ''}</span>
-                      <span className="text-xs tabular-nums text-slate-500">bid {k.lowBid ? inr(k.lowBid) : '?'}–{k.highBid ? inr(k.highBid) : '?'}</span>
-                      <NotApplicable business="lm" kind="keyword" itemKey={k.keyword} label={k.keyword} small />
+                    <div key={k.keyword}>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-sm font-semibold text-indigo-900">{k.keyword}</span>
+                        <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${k.source === 'term' ? 'bg-emerald-100 text-emerald-800' : 'bg-sky-100 text-sky-900'}`}>{k.source === 'term' ? 'YOUR SEARCH TERM' : 'KEYWORD PLANNER'}</span>
+                        <NotApplicable business="lm" kind="keyword" itemKey={k.keyword} label={k.keyword} small />
+                      </div>
+                      <p className="mt-0.5 text-xs tabular-nums text-slate-600">
+                        {k.source === 'term'
+                          ? <>{num(k.termSignups || 0)} sign-ups in {g.termDays} days ({inr(k.termCost || 0)}) when it matched “{k.matchedVia}”</>
+                          : <>{num(k.avg)} searches/mo{k.growth !== null ? <> · <b className={k.growth >= 0 ? 'text-emerald-700' : 'text-red-700'}>{pct(k.growth)}</b> {k.growthBasis === 'year' ? 'vs last year' : 'vs 3 months before'}</> : null} · bid {k.lowBid ? inr(k.lowBid) : '?'}–{k.highBid ? inr(k.highBid) : '?'}{k.variants ? ` · +${k.variants} close variant${k.variants > 1 ? 's' : ''}` : ''}</>}
+                      </p>
                     </div>
                   ))}
                 </div>
@@ -413,8 +419,20 @@ function GapsCard({ g }: { g: LmGaps | null }) {
           ))}
         </Table>
       ) : <Empty>{g ? g.note : 'Waiting for the weekly Keyword Planner run.'}</Empty>}
+      {g && g.newCampaigns.length ? (
+        <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3">
+          <p className="text-sm font-semibold text-amber-900">Needs its own campaign (like SR_Amazon), not a courier or shipping one</p>
+          {g.newCampaigns.map((c) => (
+            <div key={c.name} className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+              <b>{c.name}</b><span className="text-xs text-slate-600">≈ {num(c.searches)} seller searches/mo:</span>
+              {c.keywords.map((k) => <span key={k.keyword} className="rounded bg-white px-1.5 py-0.5 text-xs">{k.keyword} <span className="text-slate-500">{num(k.avg)}{k.growth !== null ? ` · ${pct(k.growth)}` : ''}</span></span>)}
+              <NotApplicable business="lm" kind="idea" itemKey={'campaign ' + c.name} label={`New campaign: ${c.name}`} small />
+            </div>
+          ))}
+        </div>
+      ) : null}
       {g && g.notWorth.length ? <p className="mt-2 text-xs text-slate-500"><b>Checked, not worth it</b> (estimated above the Non-brand average): {g.notWorth.map((k) => `${k.keyword} (${inr(k.estCpf)})`).join(' · ')}</p> : null}
-      {g && g.considered ? <p className="mt-1 text-xs text-slate-400">{g.considered} seller keywords checked · Keyword Planner data of {g.fetchedAt ? new Date(g.fetchedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '—'} · competitor names, cargo and international (other accounts), city and shopper searches left out.</p> : null}
+      {g && g.considered ? <p className="mt-1 text-xs text-slate-400">{g.considered} seller keywords checked · Keyword Planner data of {g.fetchedAt ? new Date(g.fetchedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '—'} · left out: competitor and courier brand names, shopper searches (e.g. “flipkart same day delivery”), cargo and international (other accounts), city and “near me” searches.</p> : null}
     </Card>
   );
 }

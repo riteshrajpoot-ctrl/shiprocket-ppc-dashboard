@@ -160,25 +160,7 @@ export function analyzeOpps(tabs: Tabs, a: LmAnalysis, market: { list: KwTrend[]
   // ----- launch ideas (max 5), each with evidence on sign-ups AND first recharges where we have it -----
   const ideas: LaunchIdea[] = [];
   const ftrRate = a.totals.ftrRate || 0;
-  // 1) Gap theme from searches that already convert but aren't keywords.
-  const gap: Record<string, { cost: number; clicks: number; signups: number; terms: string[] }> = {};
-  a.terms.potential.forEach((p) => { const th2 = themeOf(p.term); if (th2 === 'Tracking' || th2 === 'Jobs & franchise' || th2 === 'Shiprocket brand') return; const x = gap[th2] || (gap[th2] = { cost: 0, clicks: 0, signups: 0, terms: [] }); x.cost += p.cost; x.clicks += p.clicks; x.signups += p.signups; if (x.terms.length < 10) x.terms.push(p.term); });
-  Object.keys(gap).sort((x, y) => gap[y].signups - gap[x].signups).slice(0, 2).forEach((k) => {
-    const g = gap[k];
-    const month = g.cost / 3, su = g.signups / 3;
-    if (su < 20 || (ftrRate && su * ftrRate < 3)) return; // too small to be worth its own ad group
-    ideas.push({ key: 'gap|' + k, title: `New ad group: ${k}`, why: `${g.terms.length}+ searches in this theme brought ${r0(g.signups)} sign-ups in 90 days (${inr(g.cost)}) through other keywords' broad matches, without their own ads. As exact keywords with matching ads they usually get cheaper and convert better.`,
-      keywords: g.terms, landing: 'https://app.shiprocket.in/newlogin', budget: `${inr(month)} a month (what they cost now)`, expect: `≈ ${r0(su)} sign-ups${ftrRate ? `, ≈ ${r0(su * ftrRate)} FTR` : ''} a month at today's rates`,
-      utm: { type: 'SR_NB', theme: k.split(' ')[0].replace(/[^A-Za-z]/g, ''), format: 'Exact' } });
-  });
-  // 2) Rising market keywords we don't bid on.
-  const risingNew = mk.filter((x) => !x.ours && x.avg >= 1000 && (x.growth || 0) >= 0.2 && !isComp(x.keyword) && !/ship ?rocket|track|job|franchise/.test(x.keyword)).sort((p, q) => q.avg * (q.growth || 0) - p.avg * (p.growth || 0)).slice(0, 10);
-  if (risingNew.length >= 3) {
-    const vol = risingNew.reduce((z, x) => z + x.last, 0), bid = risingNew.filter((x) => x.highBid).reduce((z, x, _i, arr) => z + (x.highBid || 0) / arr.length, 0);
-    ideas.push({ key: 'rising', title: 'Test the keywords the market is moving to', why: `Google Keyword Planner: ${risingNew.length} keywords we don't bid on grew 20%+ in the last 3 months (≈ ${r0(vol)} searches last month together). Top: ${risingNew.slice(0, 3).map((x) => `“${x.keyword}” +${Math.round((x.growth || 0) * 100)}%`).join(', ')}.`,
-      keywords: risingNew.map((x) => x.keyword), landing: 'https://app.shiprocket.in/newlogin', budget: bid ? `start ${inr(Math.min(60000, vol * 0.03 * bid))} a month (3% click share at ≈ ${inr(bid)} top-of-page bid)` : 'start small, ₹30,000 a month',
-      expect: 'judge after 4 weeks on cost per FTR vs Non-brand', utm: { type: 'SR_NB', theme: 'Trending', format: 'Phrase' } });
-  }
+  // Missing keywords (search terms and Keyword Planner) now live in lm-gaps.ts, placed by campaign theme.
   // 3) Desktop sellers pay far more often.
   if (desk && mob && desk.payRate && mob.payRate && desk.payRate >= mob.payRate * 3 && desk.ftr >= 30) {
     ideas.push({ key: 'desktop', title: 'Desktop-only Non-brand campaign (test)', why: `Desktop sign-ups pay ${(desk.payRate / mob.payRate).toFixed(0)}× as often as mobile (${(desk.payRate * 100).toFixed(1)}% vs ${(mob.payRate * 100).toFixed(1)}% in 28 days)${desk.costPerFtr && mob.costPerFtr ? `; cost per FTR ${inr(desk.costPerFtr)} vs ${inr(mob.costPerFtr)}` : ''}. Sign-up bidding can’t see this, so it keeps buying cheap mobile sign-ups.`,
