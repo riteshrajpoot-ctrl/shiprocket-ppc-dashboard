@@ -1,4 +1,5 @@
 import { BUSINESSES, BUSINESS_ORDER, type Business } from '../lib/stark/businesses';
+import RefreshButton from './refresh-button';
 
 // Top bar on every STARK 2.0 page: which business you're looking at, and the switch.
 export default function StarkHeader({ business, path }: { business: Business; path: string }) {
@@ -11,6 +12,8 @@ export default function StarkHeader({ business, path }: { business: Business; pa
           <p className="text-xs text-slate-400">Viewing {business.name}</p>
         </div>
       </div>
+      <div className="flex flex-wrap items-center gap-2">
+      <RefreshButton />
       <nav aria-label="Business" className="flex gap-1 rounded-lg bg-slate-800 p-1">
         {BUSINESS_ORDER.map((k) => {
           const b = BUSINESSES[k];
@@ -27,6 +30,7 @@ export default function StarkHeader({ business, path }: { business: Business; pa
           );
         })}
       </nav>
+      </div>
     </div>
   );
 }

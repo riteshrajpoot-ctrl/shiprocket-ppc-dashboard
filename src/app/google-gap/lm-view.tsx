@@ -14,6 +14,8 @@ import { listUrlFixes, type UrlFix } from '../../lib/stark/url-fixes';
 import { analyzeLanding, type LandingAnalysis } from '../../lib/google/lm-landing';
 import { lmAlerts, type LmAlert } from '../../lib/google/lm-alerts';
 import { analyzeOpps, type LmOpps, type AudienceRow, type MarketKw } from '../../lib/google/lm-opps';
+import { analyzeGaps, type LmGaps } from '../../lib/google/lm-gaps';
+import { BUSINESSES } from '../../lib/stark/businesses';
 import { getKeywordTrends } from '../../lib/stark/keyword-trends';
 import { listUtmLinks, type UtmLink } from '../../lib/stark/utm-links';
 import UtmBuilder, { type UtmPage } from '../../components/utm-builder';
@@ -158,6 +160,7 @@ const loadLm = unstable_cache(async () => {
   let market: { list: any[]; fetchedAt: string | null } = { list: [], fetchedAt: null };
   try { market = await getKeywordTrends('lm'); } catch {}
   const opps = analyzeOpps(snap.tabs, a, market);
+  const gaps = analyzeGaps(snap.tabs, a, market, BUSINESSES.lm.competitors);
   const alerts = lmAlerts(snap.tabs, a, landing, signupAction, links);
   a.counts.landing = landing.counts.bad + landing.counts.warn;
   a.counts.opportunities = opps.ideas.length;
@@ -180,8 +183,8 @@ const loadLm = unstable_cache(async () => {
   }).sort((p, q) => q.clicks - p.clicks).slice(0, 25);
   const utm = { campaigns: a.campaigns.map((c) => c.name), pages: utmPages, log };
   a.counts.tracking += alerts.filter((x) => x.section === 'tracking').length;
-  return { receivedAt: snap.receivedAt, generatedAt: snap.generatedAt, signupAction, labelStatus, a, landing, alerts, opps, utm };
-}, ['lm-google-analysis-v7-opps'], { revalidate: 3600, tags: ['google-gap'] });
+  return { receivedAt: snap.receivedAt, generatedAt: snap.generatedAt, signupAction, labelStatus, a, landing, alerts, opps, gaps, utm };
+}, ['lm-google-analysis-v8-gaps'], { revalidate: 3600, tags: ['google-gap'] });
 
 export default async function LmGoogleView({ business, searchParams }: { business: Business; searchParams: Params }) {
   let data;
@@ -226,7 +229,12 @@ export default async function LmGoogleView({ business, searchParams }: { busines
     risingTerms: data.opps.risingTerms.filter((x) => shown('term', x.term)),
     market: { ...data.opps.market, rising: data.opps.market.rising.filter((k) => shown('keyword', k.keyword)), falling: data.opps.market.falling.filter((k) => shown('keyword', k.keyword)), untapped: data.opps.market.untapped.filter((k) => shown('keyword', k.keyword)) },
   } : null;
-  if (opps) a.counts.opportunities = opps.ideas.length;
+  const gapsShown: LmGaps | null = data.gaps ? {
+    ...data.gaps,
+    rows: data.gaps.rows.map((r) => ({ ...r, keywords: r.keywords.filter((k) => shown('keyword', k.keyword)) })).filter((r) => r.keywords.length),
+    notWorth: data.gaps.notWorth.filter((k) => shown('keyword', k.keyword)),
+  } : null;
+  if (opps) a.counts.opportunities = opps.ideas.length + (gapsShown ? gapsShown.rows.reduce((z, r) => z + r.keywords.length, 0) : 0);
   const impact = section === 'impact' ? await loadLmImpact() : null;
   const savings = section === 'impact' ? await loadSavings(searchParams) : null;
   const all = searchParams.all === '1';
@@ -287,7 +295,7 @@ export default async function LmGoogleView({ business, searchParams }: { busines
             {section === 'competitors' && <Competitors a={a} />}
             {section === 'budget' && <Budget a={a} />}
             {section === 'landing' && data.landing && <Landing a={a} l={data.landing} fixes={urlFixes} note={urlNote} />}
-            {section === 'opportunities' && opps && <Opportunities o={opps} a={a} comp={comp} hidden={hidden} />}
+            {section === 'opportunities' && opps && <Opportunities o={opps} a={a} comp={comp} hidden={hidden} gaps={gapsShown} />}
             {section === 'utm' && data.utm && (
               <Card title="UTM builder" sub="Make the tracking link for a new campaign. It uses the same source and medium values as the existing data, names the campaign the way the account does, and adds utm_term={keyword} for Search, so sign-ups and first recharges are credited to the right campaign and keyword from day one.">
                 <UtmBuilder business="lm" campaigns={data.utm.campaigns} pages={data.utm.pages} log={data.utm.log} />
@@ -376,10 +384,47 @@ function MarketTable({ rows, dismissable }: { rows: MarketKw[]; dismissable?: bo
 
 type CompData = { highlights: Highlight[]; usps: UspResult | null; ideas: CompIdeasResult | null; trackerRun: string; note: string };
 
-function Opportunities({ o, a, comp, hidden }: { o: LmOpps; a: LmAnalysis; comp: CompData | null; hidden: Dismissed[] }) {
+function GapsCard({ g }: { g: LmGaps | null }) {
+  const pct = (v: number | null) => (v === null ? '' : `${v >= 0 ? '+' : '−'}${Math.abs(Math.round(v * 100))}%`);
+  const sub = g && g.nbAvg ? `Keyword Planner keywords you don’t bid on (not even as a close variant), seller searches only, placed in the ad group they’re closest to. Shown only when the estimated cost per first recharge is at or below the Non-brand average (${inr(g.nbAvg)}). Estimate = that campaign’s cost per FTR × the keyword’s expected click price ÷ what the campaign pays per click today.` : 'Keyword Planner keywords you don’t bid on, judged on estimated cost per first recharge.';
+  return (
+    <Card title="1 · Missing keywords in your ad groups" sub={sub}>
+      {g && g.rows.length ? (
+        <Table head={['Campaign › ad group', 'Add these keywords', 'Evidence', 'Est. cost / FTR', '']}>
+          {g.rows.map((r) => (
+            <tr key={r.campaign + r.adGroup} className="border-b border-slate-100">
+              <td className={td}><p className="font-semibold">{r.campaign}</p><p className="text-xs text-slate-500">› {r.adGroup}{r.closeTo ? ` (e.g. “${r.closeTo}”)` : ''}</p></td>
+              <td className={td}>
+                <div className="flex flex-col gap-1.5">
+                  {r.keywords.map((k) => (
+                    <div key={k.keyword} className="flex flex-wrap items-center gap-2">
+                      <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-sm font-semibold text-indigo-900">{k.keyword}</span>
+                      <span className="text-xs tabular-nums text-slate-600">{num(k.avg)}/mo{k.growth !== null ? <> · <b className={k.growth >= 0 ? 'text-emerald-700' : 'text-red-700'}>{pct(k.growth)}</b> {k.growthBasis === 'year' ? 'vs last year' : 'vs 3 months before'}</> : null}{k.variants ? ` · +${k.variants} close variant${k.variants > 1 ? 's' : ''}` : ''}</span>
+                      <span className="text-xs tabular-nums text-slate-500">bid {k.lowBid ? inr(k.lowBid) : '?'}–{k.highBid ? inr(k.highBid) : '?'}</span>
+                      <NotApplicable business="lm" kind="keyword" itemKey={k.keyword} label={k.keyword} small />
+                    </div>
+                  ))}
+                </div>
+              </td>
+              <td className={`${td} text-sm text-slate-700`}>{r.evidence}</td>
+              <td className={`${tdn} font-semibold text-emerald-700`}>{r.keywords.length > 1 ? `${inr(Math.min(...r.keywords.map((k) => k.estCpf)))}–${inr(Math.max(...r.keywords.map((k) => k.estCpf)))}` : inr(r.keywords[0].estCpf)}</td>
+              <td className={td}><CopyButton text={r.keywords.map((k) => `[${k.keyword}]`).join('\n')} label="Copy as exact" /></td>
+            </tr>
+          ))}
+        </Table>
+      ) : <Empty>{g ? g.note : 'Waiting for the weekly Keyword Planner run.'}</Empty>}
+      {g && g.notWorth.length ? <p className="mt-2 text-xs text-slate-500"><b>Checked, not worth it</b> (estimated above the Non-brand average): {g.notWorth.map((k) => `${k.keyword} (${inr(k.estCpf)})`).join(' · ')}</p> : null}
+      {g && g.considered ? <p className="mt-1 text-xs text-slate-400">{g.considered} seller keywords checked · Keyword Planner data of {g.fetchedAt ? new Date(g.fetchedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '—'} · competitor names, cargo and international (other accounts), city and shopper searches left out.</p> : null}
+    </Card>
+  );
+}
+
+function Opportunities({ o, a, comp, hidden, gaps }: { o: LmOpps; a: LmAnalysis; comp: CompData | null; hidden: Dismissed[]; gaps: LmGaps | null }) {
   const maxG = Math.max(0.01, ...o.themes.map((t) => Math.abs(t.growth || 0)));
   return (
     <>
+      <GapsCard g={gaps} />
+
       <Card title="What to launch next" sub="At most 5 ideas, each backed by your own sign-ups and first recharges or by Google’s search data. STARK only suggests: you build the campaign, then make its tracking link in the UTM builder.">
         {o.ideas.length ? (
           <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">

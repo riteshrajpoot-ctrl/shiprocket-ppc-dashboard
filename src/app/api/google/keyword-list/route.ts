@@ -7,8 +7,11 @@ export const dynamic = 'force-dynamic';
 
 // For the weekly n8n Keyword Planner job (same secret key as the data script): which keywords to look up.
 // GET /api/google/keyword-list?b=lm -> { customerId, apiVersion, geo, language, keywords[], seeds[] }
-const SEEDS = ['courier service', 'shipping company', 'parcel delivery', 'cod courier', 'international courier', 'ecommerce shipping',
-  'cargo service', 'b2b courier', 'same day delivery', 'shipping rates', 'courier aggregator', 'delivery partner for online business'];
+// Seller phrases (Keyword Planner takes at most 20 seeds): ideas come back around how sellers search, not shoppers.
+const SEEDS = ['courier for ecommerce', 'shipping for online business', 'cod shipping', 'courier aggregator', 'd2c shipping',
+  'shopify shipping', 'amazon easy ship', 'shipping rate calculator', 'courier charges per kg', 'bulk courier service',
+  'shipping solution for sellers', 'courier partner for small business', 'cheapest courier for business', 'b2b courier service',
+  'reverse pickup courier', 'ndr management', 'ecommerce logistics', 'same day delivery for business', 'shipping company', 'courier service']
 
 export async function GET(req: Request) {
   const key = process.env.STARK_INGEST_KEY;
