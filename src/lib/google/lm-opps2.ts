@@ -61,12 +61,33 @@ export function marketDemand(tabs: Tabs, a: LmAnalysis, market: { list: KwTrend[
 }
 
 // ---------- 5 · what changed in who pays ----------
-export type PayChange = { key: string; title: string; rows: { label: string; su: number; ftr: number; rate: number }[]; so: string; src: string; score: number };
+// Each card names WHERE the change comes from (campaign › ad group › keyword › platform), WHEN it started, what was
+// changed in Google Ads around then, which search terms in that ad group look like junk, and what to do.
+export type Driver = { campaign: string; adGroup: string; keyword: string; platform: string; suBefore: number; suNow: number; ftrBefore: number; ftrNow: number;
+  share: number; started: string | null; weekly: { week: string; su: number; f7: number }[]; changes: { when: string; what: string; by: string }[]; junk: { term: string; signups: number }[] };
+export type PayChange = { key: string; title: string; rows: { label: string; su: number; ftr: number; rate: number }[]; so: string; src: string; score: number; drivers: Driver[]; actions: string[] };
 const LABEL: Record<string, string> = { WEB: 'Desktop web', MWEB: 'Mobile web' };
+const PF: Record<string, string> = { WEB: 'desktop', MWEB: 'mobile web' };
 const chLabel = (v: string) => v.replace(/^Google_/, '').replace(/^New\((.+)\)$/, '$1 (new)').replace(/^Remarketing\((.+)\)$/, '$1 remarketing').replace('NB', 'Non-brand');
+// Searches from people who already use Shiprocket or are tracking a parcel: they sign up again but never pay.
+const JUNK_TERM = /(track|tracking|login|log in|sign in|customer care|care number|contact|helpline|phone|number|status|order|awb|refund|complaint|app download|apk|kaise|near me|job|salary|franchise)/;
+const fmtDay = (d: string) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+const WHAT: Record<string, string> = { CAMPAIGN_BUDGET: 'budget', CAMPAIGN: 'campaign settings', AD_GROUP: 'ad group', CAMPAIGN_CRITERION: 'targeting/negatives', AD_GROUP_AD: 'ads', ASSET: 'assets', CAMPAIGN_ASSET: 'assets', AD_GROUP_ASSET: 'assets' };
+
+function startWeek(weekly: { week: string; su: number }[]): string | null {
+  // First week whose sign-ups are 1.6× the median of the weeks before it (needs 4 earlier weeks).
+  for (let i = 4; i < weekly.length; i++) {
+    const prev = weekly.slice(0, i).map((w) => w.su).sort((p, q) => p - q); const med = prev[Math.floor(prev.length / 2)];
+    if (med > 0 && weekly[i].su >= med * 1.6 && (i + 1 >= weekly.length || weekly[i + 1].su >= med * 1.4)) return weekly[i].week;
+  }
+  return null;
+}
+
 export function payChanges(tabs: Tabs): { list: PayChange[]; has: boolean } {
-  const rows = Array.isArray(tabs.ftr_segments_change) ? tabs.ftr_segments_change : [];
+  const t = (k: string) => (Array.isArray(tabs[k]) ? tabs[k] : []);
+  const rows = t('ftr_segments_change');
   if (!rows.length) return { list: [], has: false };
+  const drv = t('ftr_change_drivers'), wk = t('ftr_driver_weekly'), chg = t('changes_30d'), stc = t('search_term_conversions_90d');
   const out: PayChange[] = [];
   rows.forEach((r) => {
     const dim = s(r.dimension), val = s(r.value);
@@ -78,11 +99,61 @@ export function payChanges(tabs: Tabs): { list: PayChange[]; has: boolean } {
     if (Math.abs(rc) < 0.15) return;
     const name = dim === 'platform' ? LABEL[val] : chLabel(val);
     const suC = suN / suB - 1, fC = fN / fB - 1;
+    const junkGrowth = suC > 0.15 && fC < suC / 2;
+
+    // Where it comes from: the campaign › ad group › keyword › platform lines that moved most, in the direction of the change.
+    const extra = suN - suB;
+    const mine = drv.filter((d) => (dim === 'channel' ? s(d.channel) === val : s(d.platform) === val))
+      .map((d) => ({ campaign: s(d.campaign), adGroup: s(d.ad_group), keyword: s(d.keyword), platform: s(d.platform), suNow: n(d.signups_now), suBefore: n(d.signups_before), ftrNow: n(d.ftr_now), ftrBefore: n(d.ftr_before) }))
+      .sort((p, q) => (junkGrowth || rc < 0 ? (q.suNow - q.suBefore) - (p.suNow - p.suBefore) : (q.ftrNow - q.ftrBefore) - (p.ftrNow - p.ftrBefore)));
+    const drivers: Driver[] = []; let covered = 0;
+    for (const d of mine) {
+      const delta = junkGrowth || rc < 0 ? d.suNow - d.suBefore : d.ftrNow - d.ftrBefore;
+      if (delta <= 0 || drivers.length >= 3) break;
+      const weekly = wk.filter((w) => s(w.campaign) === d.campaign && s(w.ad_group) === d.adGroup && s(w.platform) === d.platform)
+        .map((w) => ({ week: s(w.week).slice(0, 10), su: n(w.signups), f7: n(w.ftr_7d) })).sort((p, q) => (p.week < q.week ? -1 : 1));
+      const started = startWeek(weekly);
+      const near = started ? chg.filter((c) => s(c.campaign) === d.campaign && Math.abs(Date.parse(s(c.when).slice(0, 10)) - Date.parse(started)) <= 10 * 86400000) : [];
+      const changes = near.slice(0, 4).map((c) => ({ when: fmtDay(s(c.when).slice(0, 10)), what: `${WHAT[s(c.what)] || low(s(c.what)).replace(/_/g, ' ')} ${low(s(c.operation))}${s(c.fields) ? ` (${s(c.fields).split(',').slice(0, 3).map((f) => f.split('.').pop()).join(', ')})` : ''}`, by: s(c.by) || s(c.via) }));
+      const terms: Record<string, number> = {};
+      stc.filter((x) => s(x.campaign) === d.campaign && s(x.ad_group) === d.adGroup).forEach((x) => { terms[low(x.search_term)] = (terms[low(x.search_term)] || 0) + n(x.conversions); });
+      const junk = Object.keys(terms).filter((k) => JUNK_TERM.test(k) && terms[k] >= 3).sort((p, q) => terms[q] - terms[p]).slice(0, 5).map((k) => ({ term: k, signups: Math.round(terms[k]) }));
+      drivers.push({ ...d, share: extra ? delta / Math.abs(extra) : 0, started, weekly: weekly.slice(-8), changes, junk });
+      covered += delta;
+      if (extra && covered >= Math.abs(extra) * 0.8) break;
+    }
+
+    // What to do: concrete, per driver.
+    const actions: string[] = [];
+    drivers.slice(0, 2).forEach((d) => {
+      const where = `${d.campaign} › ${d.adGroup || '(no ad group in UTM)'}${d.platform ? ` on ${PF[d.platform] || d.platform}` : ''}`;
+      if (junkGrowth || rc < 0) {
+        const old = d.started ? Date.now() - Date.parse(d.started) > 30 * 86400000 : false;
+        if (d.started && old) actions.push(`${where}: sign-ups jumped from the week of ${fmtDay(d.started)}, before the 30 days of change history Google keeps. Check your own change notes for that week.`);
+        else if (d.started && !chg.length) actions.push(`${where}: sign-ups jumped from the week of ${fmtDay(d.started)}. Data script v16 adds the change history, so STARK can show what was changed that week.`);
+        else if (d.started) actions.push(d.changes.length ? `${where}: sign-ups jumped from the week of ${fmtDay(d.started)}. Changes made then: ${d.changes.map((c) => `${c.when} ${c.what}${c.by ? ` by ${c.by}` : ''}`).join('; ')}. Undo or review them.` : `${where}: sign-ups jumped from the week of ${fmtDay(d.started)} and no change is recorded in Google Ads around then (history keeps 30 days). Check Google’s auto-applied recommendations and AI Max search-term matching for this campaign.`);
+        if (d.junk.length) actions.push(`Add as negatives in ${where.split(' on ')[0]}: ${d.junk.map((j) => `“${j.term}” (${r0(j.signups)} sign-ups)`).join(', ')}. These are existing users or parcel trackers, not new sellers.`);
+        const prB = d.suBefore ? d.ftrBefore / d.suBefore : 0, prN = d.suNow ? d.ftrNow / d.suNow : 0;
+        if (d.platform === 'MWEB' && prN < 0.01) actions.push(`Its mobile sign-ups pay ${(prN * 100).toFixed(1)}%${prB ? ` (was ${(prB * 100).toFixed(1)}%)` : ''}: lower the mobile bid adjustment in ${d.campaign}, or switch its goal from sign-ups to first recharge.`);
+      } else {
+        actions.push(`${where} now brings ${r0(d.ftrNow)} payers in 28 days (was ${r0(d.ftrBefore)}): give it more budget, judged on cost per FTR.`);
+      }
+    });
+
+    const top = drivers[0];
     let title: string, so: string;
-    if (suC > 0.15 && fC < suC / 2) { title = `${name}: sign-ups ${pct(suC)}, payers ${pct(fC)}`; so = `About ${r0(suN - suB)} extra sign-ups brought ${fN - fB > 0 ? 'only ' + r0(fN - fB) : 'no'} extra payers. Find where they come from (new keyword, form change, junk) before reading a lower cost per sign-up as good news.`; }
-    else if (rc > 0) { title = `${name} is paying better`; so = `Payers ${pct(fC)} on ${pct(suC)} sign-ups. Good time to test more budget here, judged on cost per FTR.`; }
-    else { title = `${name}: fewer sign-ups pay`; so = `Pay rate fell from ${(rateB * 100).toFixed(1)}% to ${(rateN * 100).toFixed(1)}%. Check its landing page, offer and tracking before adding budget.`; }
-    out.push({ key: `change|${dim}|${val}`, title, so, src: `${dim === 'platform' ? 'Sign-up platform' : 'Team channel label'} · last 28 days vs its own previous 84 days (per 28 days)`,
+    if (junkGrowth) {
+      title = `${name}: sign-ups ${pct(suC)}, payers ${pct(fC)}`;
+      so = top ? `${top.share >= 0.95 ? 'Nearly all' : `${Math.round(top.share * 100)}%`} of the ${r0(extra)} extra sign-ups come from ${top.campaign} › ${top.adGroup || '—'}${top.keyword ? ` (keyword “${top.keyword}”)` : ''} on ${PF[top.platform] || top.platform}: ${r0(top.suBefore)} → ${r0(top.suNow)} sign-ups, payers only ${r0(top.ftrBefore)} → ${r0(top.ftrNow)}${top.started ? `, since the week of ${fmtDay(top.started)}` : ''}.`
+        : `About ${r0(extra)} extra sign-ups brought ${fN - fB > 0 ? 'only ' + r0(fN - fB) : 'no'} extra payers.`;
+    } else if (rc > 0) {
+      title = `${name} is paying better`;
+      so = top ? `Payers ${pct(fC)} on ${pct(suC)} sign-ups, mostly from ${top.campaign} › ${top.adGroup || '—'} (${r0(top.ftrBefore)} → ${r0(top.ftrNow)} payers).` : `Payers ${pct(fC)} on ${pct(suC)} sign-ups.`;
+    } else {
+      title = `${name}: fewer sign-ups pay`;
+      so = top ? `Pay rate fell from ${(rateB * 100).toFixed(1)}% to ${(rateN * 100).toFixed(1)}%, mostly in ${top.campaign} › ${top.adGroup || '—'}.` : `Pay rate fell from ${(rateB * 100).toFixed(1)}% to ${(rateN * 100).toFixed(1)}%.`;
+    }
+    out.push({ key: `change|${dim}|${val}`, title, so, drivers, actions, src: `${dim === 'platform' ? 'Sign-up platform' : 'Team channel label'} · last 28 days vs its own previous 84 days (per 28 days) · ad group = utm_content, keyword = utm_term`,
       rows: [{ label: 'Usual 28 days', su: suB, ftr: fB, rate: rateB }, { label: 'Last 28 days', su: suN, ftr: fN, rate: rateN }], score: Math.abs(rc) * Math.sqrt(fB) });
   });
   return { list: out.sort((p, q) => q.score - p.score), has: true };
@@ -126,7 +197,7 @@ export function bestMoves(a: LmAnalysis, gaps: LmGaps | null, changes: PayChange
   if (g) out.push({ key: `move|gap|${g.campaign}|${g.adGroup}`, kind: 'Missing keywords', title: `Add ${g.keywords.length} keyword${g.keywords.length > 1 ? 's' : ''} to ${g.adGroup}`, why: `${g.keywords.map((k) => `“${k.keyword}”`).join(', ')} in ${g.campaign}. ${g.evidence}.`, impact: `Est. ${inr(Math.min(...g.keywords.map((k) => k.estCpf)))} per FTR${gaps!.nbAvg ? ` vs Non-brand avg ${inr(gaps!.nbAvg)}` : ''}`, cta: 'See the keywords', href: '#gaps' });
   // c) the biggest change in who pays
   const c0 = changes[0];
-  if (c0) out.push({ key: `move|${c0.key}`, kind: 'What changed', title: c0.title, why: c0.so, impact: `Pay rate ${(c0.rows[0].rate * 100).toFixed(1)}% → ${(c0.rows[1].rate * 100).toFixed(1)}%`, cta: 'See the numbers', href: '#changes' });
+  if (c0) out.push({ key: `move|${c0.key}`, kind: 'What changed', title: c0.title, why: c0.so, impact: c0.drivers[0] ? `Check ${c0.drivers[0].campaign} › ${c0.drivers[0].adGroup || '—'}${c0.drivers[0].platform === 'MWEB' ? ' (mobile)' : ''}${c0.drivers[0].started ? ` since ${fmtDay(c0.drivers[0].started)}` : ''}` : `Pay rate ${(c0.rows[0].rate * 100).toFixed(1)}% → ${(c0.rows[1].rate * 100).toFixed(1)}%`, cta: 'See where it comes from', href: '#changes' });
   // d) the cheapest state per first recharge
   const st = locs.rows.filter((r) => r.move === 'raise').sort((p, q) => (p.costPerFtr || 0) - (q.costPerFtr || 0))[0];
   if (st && locs.avgCpf) out.push({ key: `move|geo|${st.state}`, kind: 'Location', title: `Raise bids in ${st.state} by 10%`, why: `${r0(st.ftr)} first recharges at ${inr(st.costPerFtr!)} each, vs ${inr(locs.avgCpf)} across the top 15 states.`, impact: 'Location bid adjustment +10% · check after 2 weeks', cta: 'See locations', href: '#locations' });

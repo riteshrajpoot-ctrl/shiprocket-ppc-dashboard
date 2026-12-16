@@ -123,12 +123,12 @@ export default function LmOppsView({ moves, gaps, demand, demandFetched, changes
 
       {/* 2 · market demand */}
       <Block n={2} title="Market demand by theme" right={<span className="text-xs text-slate-500">Keyword Planner, India{demandFetched ? ` · ${new Date(demandFetched).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}` : ''} · seller themes only</span>}
-        sub={<>Look for <b>demand up, your share down</b>: the market is growing and your ads aren’t keeping up. Your share = your ads’ impressions in the theme ÷ the theme’s searches last month.</>}>
+        sub={<>Look for <b>demand up, your share down</b>: the market is growing and your ads aren’t keeping up. Searches = Google searches in India last month for the theme’s keywords (Keyword Planner). Your share = your ads’ impressions in the theme ÷ those searches.</>}>
         {demand.length ? (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {demand.map((t) => (
               <article key={t.theme} className={`flex flex-col gap-1.5 rounded-xl border p-3.5 ${FLAG[t.flag].card}`}>
-                <div className="flex items-baseline justify-between gap-2"><span className="font-bold">{t.theme}</span><span className="text-xs tabular-nums text-slate-500">{num(t.searches)}/mo</span></div>
+                <div><span className="font-bold">{t.theme}</span><p className="text-xs tabular-nums text-slate-500" title="Google searches in India last month for all Keyword Planner keywords in this theme"><b className="text-slate-700">{num(t.searches)}</b> Google searches last month</p></div>
                 <Spark v={t.months} />
                 <div className="flex flex-wrap gap-3 text-xs tabular-nums">
                   {t.yoy !== null ? <span>vs last year <b className={tone(t.yoy)}>{pct(t.yoy)}</b></span> : null}
@@ -159,29 +159,60 @@ export default function LmOppsView({ moves, gaps, demand, demandFetched, changes
               </article>
             ))}
           </div>
-        ) : <Waiting>No uncovered seller theme big enough this week.</Waiting>}
+        ) : <Waiting>None this week. STARK checks seller searches for Flipkart, Meesho, Shopify and other platforms you have no campaign for (at least 300 searches a month). The new seller seeds reach Keyword Planner at its next run; run runKeywordPlanner once to check now.</Waiting>}
       </Block>
 
       {/* 5 · what changed in who pays */}
       <Block id="changes" n={5} title="What changed in who pays" right={<span className="text-xs text-slate-500">Each group vs its own last 12 weeks · BigQuery</span>}
         sub="Shows a group only when its pay rate (FTR ÷ sign-ups) moved 15% or more against its own usual level. No fixed comparisons such as brand vs non-brand, so this block is empty when nothing changed.">
-        {!hasChanges ? <Waiting>Arrives with data script v16 (it adds the 12-week comparison).</Waiting> : changes.length ? (
-          <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-3">
+        {!hasChanges ? <Waiting>Arrives with data script v16 (it adds the 12-week comparison and the drill-down).</Waiting> : changes.length ? (
+          <div className="flex flex-col gap-4">
             {changes.slice(0, 3).map((c) => {
               const max = Math.max(...c.rows.map((r) => r.rate));
               return (
-                <article key={c.key} className="flex flex-col gap-2.5 rounded-xl border border-slate-200 p-4">
-                  <p className="text-base font-bold">{c.title}</p>
-                  {c.rows.map((r, i) => (
-                    <div key={r.label}>
-                      <div className="flex justify-between gap-2 text-xs tabular-nums text-slate-700"><span className="whitespace-nowrap">{r.label}</span><span className="text-right">{num(r.su)} sign-ups → <b>{num(r.ftr)} FTR</b></span></div>
-                      <div className="mt-1 h-2.5 rounded bg-slate-100"><div className="h-2.5 rounded" style={{ width: `${Math.max(4, (r.rate / max) * 100)}%`, background: i === 1 && r.rate < c.rows[0].rate ? '#b45309' : '#047857' }} /></div>
-                      <p className="mt-0.5 text-xs font-bold tabular-nums" style={{ color: i === 1 && r.rate < c.rows[0].rate ? '#b45309' : '#047857' }}>{(r.rate * 100).toFixed(1)}% pay</p>
-                    </div>
-                  ))}
-                  <p className="text-xs leading-relaxed text-slate-600"><b className="text-slate-800">So what:</b> {c.so}</p>
-                  <div><NotApplicable business="lm" kind="idea" itemKey={c.key} label={c.title} small /></div>
-                  <p className="text-[11px] text-slate-500">{c.src}</p>
+                <article key={c.key} className="grid grid-cols-1 gap-4 rounded-xl border border-slate-200 p-4 lg:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
+                  <div className="flex flex-col gap-2.5">
+                    <p className="text-base font-bold">{c.title}</p>
+                    {c.rows.map((r, i) => (
+                      <div key={r.label}>
+                        <div className="flex justify-between gap-2 text-xs tabular-nums text-slate-700"><span className="whitespace-nowrap">{r.label}</span><span className="text-right">{num(r.su)} sign-ups → <b>{num(r.ftr)} FTR</b></span></div>
+                        <div className="mt-1 h-2.5 rounded bg-slate-100"><div className="h-2.5 rounded" style={{ width: `${Math.max(4, (r.rate / max) * 100)}%`, background: i === 1 && r.rate < c.rows[0].rate ? '#b45309' : '#047857' }} /></div>
+                        <p className="mt-0.5 text-xs font-bold tabular-nums" style={{ color: i === 1 && r.rate < c.rows[0].rate ? '#b45309' : '#047857' }}>{(r.rate * 100).toFixed(1)}% pay</p>
+                      </div>
+                    ))}
+                    <p className="text-[11px] text-slate-500">{c.src}</p>
+                    <div><NotApplicable business="lm" kind="idea" itemKey={c.key} label={c.title} small /></div>
+                  </div>
+                  <div className="flex flex-col gap-3">
+                    <p className="text-sm leading-relaxed text-slate-800">{c.so}</p>
+                    {c.drivers.length ? (
+                      <div className="overflow-x-auto">
+                        <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Where it comes from</p>
+                        <table className="w-full min-w-[520px] table-fixed border-collapse text-xs tabular-nums">
+                          <thead><tr className="text-left text-[10px] uppercase tracking-wide text-slate-500"><th className="w-[44%] border-b border-slate-200 p-1.5">Campaign › ad group · keyword</th><th className="w-[16%] border-b border-slate-200 p-1.5 text-right">Sign-ups</th><th className="w-[14%] border-b border-slate-200 p-1.5 text-right">Payers</th><th className="w-[26%] border-b border-slate-200 p-1.5">Weekly sign-ups (8 wks)</th></tr></thead>
+                          <tbody>
+                            {c.drivers.map((d) => {
+                              const mx = Math.max(1, ...d.weekly.map((w) => w.su));
+                              return (
+                                <tr key={d.campaign + d.adGroup + d.keyword + d.platform} className="align-top">
+                                  <td className="border-b border-slate-100 p-1.5"><b className="[overflow-wrap:anywhere]">{d.campaign}</b> › {d.adGroup || '—'}<span className="block text-slate-500">{d.keyword ? `“${d.keyword}” · ` : ''}{d.platform === 'MWEB' ? 'mobile web' : d.platform === 'WEB' ? 'desktop' : d.platform}{d.started ? <> · <b className="text-amber-700">jumped week of {new Date(d.started + 'T00:00:00Z').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' })}</b></> : ''}</span></td>
+                                  <td className="border-b border-slate-100 p-1.5 text-right">{num(d.suBefore)} → <b>{num(d.suNow)}</b></td>
+                                  <td className="border-b border-slate-100 p-1.5 text-right">{num(d.ftrBefore)} → <b>{num(d.ftrNow)}</b></td>
+                                  <td className="border-b border-slate-100 p-1.5"><div className="flex h-6 items-end gap-0.5" aria-label="weekly sign-ups">{d.weekly.map((w) => <div key={w.week} title={`${w.week}: ${w.su} sign-ups, ${w.f7} paid in 7 days`} className={`min-w-[6px] flex-1 rounded-sm ${d.started && w.week >= d.started ? 'bg-amber-500' : 'bg-slate-300'}`} style={{ height: `${Math.max(8, (w.su / mx) * 100)}%` }} />)}</div></td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : null}
+                    {c.actions.length ? (
+                      <div className="rounded-lg border border-orange-200 bg-orange-50 p-3">
+                        <p className="text-xs font-bold uppercase tracking-wide text-orange-800">What to do</p>
+                        <ol className="mt-1 list-decimal space-y-1 pl-4 text-sm text-slate-800">{c.actions.map((x) => <li key={x}>{x}</li>)}</ol>
+                      </div>
+                    ) : null}
+                  </div>
                 </article>
               );
             })}
