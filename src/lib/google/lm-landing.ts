@@ -24,6 +24,9 @@ export type LandingPage = {
 };
 export type LandingSuggestion = {
   severity: Severity; title: string; detail: string;
+  plain?: string;   // one plain sentence for the "Do now" list
+  impact?: string;  // what it is worth, e.g. "≈ +40 sign-ups a month"
+  score?: number;   // ₹ at stake a month, for ordering
   // A change STARK can make (goes to the Approvals sheet). Missing = needs the website/dev team or a person.
   fix?: UrlFixInput; key: string;
 };
@@ -197,7 +200,7 @@ export function analyzeLanding(tabs: Tabs, a: LmAnalysis): LandingAnalysis {
       lc.suggestions.push({
         key: 'lost|' + lc.campaign, severity: 'bad',
         title: `UTM is lost after ${short(web.page)}: test the app sign-up page`,
-        detail: `Only ${c.utm.vsTypical !== null ? Math.round(c.utm.vsTypical * 100) + '% of the usual share of' : 'a few of'} this campaign’s sign-ups reach BigQuery with its UTM. People land on the website and the sign-up step seems to drop the UTM${web.health.links !== null && web.health.links > 0 && !web.health.linksUtm ? ` (the page’s ${web.health.links} sign-up links carry no UTM)` : ''}. Best fix: the website team passes the UTMs on to app.shiprocket.in. Quick test from STARK: move this campaign’s ads to the app sign-up page.${crWeb !== null && crApp !== null ? ` In ${lc.group}, website pages turn ${pct(crWeb)} of clicks into sign-ups and the app sign-up page ${pct(crApp)}.` : ''}`,
+        detail: `Google Ads still counts this campaign’s sign-ups, but BigQuery now credits ${c.utm.status === 'none' ? 'none' : `only ${Math.round((c.utm.vsTypical || 0) * 100)}% as many`} of them to it as in its previous 12 weeks${c.utm.since ? ` (since the week of ${new Date(c.utm.since + 'T00:00:00Z').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' })})` : ''}, so its first recharges are undercounted too. People land on the website and the sign-up step seems to drop the UTM${web.health.links !== null && web.health.links > 0 && !web.health.linksUtm ? ` (the page’s ${web.health.links} sign-up links carry no UTM)` : ''}. Best fix: the website team passes the UTMs on to app.shiprocket.in. Quick test from STARK: move this campaign’s ads to the app sign-up page.${crWeb !== null && crApp !== null ? ` In ${lc.group}, website pages turn ${pct(crWeb)} of clicks into sign-ups and the app sign-up page ${pct(crApp)}.` : ''}`,
         fix: { campaign: lc.campaign, kind: 'landing', oldValue: web.page, newValue: SIGNUP_PAGE, reason: 'UTM lost on the website: test the app sign-up page', baseline: base },
       });
     }
@@ -208,6 +211,36 @@ export function analyzeLanding(tabs: Tabs, a: LmAnalysis): LandingAnalysis {
     });
   });
 
+  // Plain wording, impact and ₹ at stake for every suggestion (used by the "Do now" list).
+  campaigns.forEach((lc) => lc.suggestions.forEach((x) => {
+    const kind = x.key.split('|')[0], page = x.key.split('|')[2] || '';
+    const pg = lc.pages.find((p) => p.page === page);
+    const cps = lc.signups > 0 ? lc.cost / lc.signups : 0;
+    if (kind === 'utm') {
+      const wrong = x.severity === 'bad';
+      x.plain = wrong ? `${lc.campaign}: sign-ups are credited to the wrong campaign. Fix its UTMs.` : `${lc.campaign}: add utm_term={keyword} so each sign-up keeps its keyword.`;
+      x.impact = wrong ? `${inr(lc.cost)} a month of spend is mis-credited` : `${inr(lc.cost)} a month of spend gets keyword-level FTR`;
+      x.score = lc.cost * (wrong ? 2 : 0.6);
+    } else if (kind === 'health') {
+      x.plain = `${short(page)} ${pg && pg.health.status === 'broken' ? 'is broken' : 'loses the UTM on a redirect'}. Fix it or move the ads.`;
+      x.impact = pg ? `${inr(pg.cost)} a month lands there` : '';
+      x.score = (pg ? pg.cost : lc.cost) * 3;
+    } else if (kind === 'move') {
+      const m = x.detail.match(/about (\d+) more sign-ups/);
+      const extra = m ? Number(m[1]) : 0;
+      x.plain = `${lc.campaign}: send the ${pg ? short(pg.page) : 'weaker page'} traffic to the better page.`;
+      x.impact = extra ? `≈ +${extra} sign-ups a month` : '';
+      x.score = extra * (cps || 150);
+    } else if (kind === 'lost') {
+      x.plain = `${lc.campaign}: sign-up tracking is lost on the website. Test the app sign-up page.`;
+      x.impact = `${inr(lc.cost)} a month with undercounted FTR`;
+      x.score = lc.cost * 1.5;
+    } else if (kind === 'links') {
+      x.plain = `${short(page)}: sign-up links don’t pass the UTM (website team).`;
+      x.impact = pg ? `${inr(pg.cost)} a month lands there` : '';
+      x.score = (pg ? pg.cost : 0) * 0.5;
+    }
+  }));
   campaigns.sort((p, q) => (sevScore(q) - sevScore(p)) || (q.cost - p.cost));
   const all = campaigns.reduce((z, c) => z.concat(c.suggestions), [] as LandingSuggestion[]);
   return {

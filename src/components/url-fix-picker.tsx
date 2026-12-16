@@ -10,7 +10,8 @@ export type UrlFixRow = {
 
 // Pick URL fixes (UTM parameters or landing page moves) and send them for approval. Nothing changes in Google Ads
 // until someone types Yes in the "Approvals" sheet; the "STARK apply" script then updates the ads' final URLs.
-export default function UrlFixPicker({ business, rows, proposed }: { business: string; rows: UrlFixRow[]; proposed: Record<string, string> }) {
+export default function UrlFixPicker({ business, rows, proposed, initial }: { business: string; rows: UrlFixRow[]; proposed: Record<string, string>; initial?: number }) {
+  const [showAll, setShowAll] = useState(false);
   const [picked, setPicked] = useState<Record<string, boolean>>({});
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -60,7 +61,7 @@ export default function UrlFixPicker({ business, rows, proposed }: { business: s
         </div>
       )}
       <ul className="flex flex-col divide-y divide-slate-100 rounded-lg border border-slate-200 bg-white">
-        {rows.map((r) => {
+        {(showAll || !initial ? rows : rows.slice(0, initial)).map((r) => {
           const st = proposed[pkey(r)];
           const id = 'fix-' + r.key.replace(/[^a-z0-9]/gi, '-');
           return (
@@ -69,7 +70,7 @@ export default function UrlFixPicker({ business, rows, proposed }: { business: s
               <div className="min-w-0 flex-1">
                 <label htmlFor={id} className="block text-sm font-semibold">
                   <span className={`mr-2 inline-block rounded px-1.5 py-0.5 text-[11px] font-bold ${r.fix.kind === 'landing' ? 'bg-sky-100 text-sky-800' : 'bg-violet-100 text-violet-800'}`}>{r.fix.kind === 'landing' ? 'Landing page' : 'UTM'}</span>
-                  {r.campaign} · {r.title}
+                  {r.title.indexOf(r.campaign) === 0 ? r.title : `${r.campaign} · ${r.title}`}
                   {st ? <span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-xs font-normal text-slate-700">{st}</span> : null}
                 </label>
                 <p className="mt-0.5 text-xs text-slate-600">{r.detail}</p>
@@ -78,6 +79,11 @@ export default function UrlFixPicker({ business, rows, proposed }: { business: s
           );
         })}
       </ul>
+      {initial && rows.length > initial ? (
+        <button type="button" onClick={() => setShowAll((v) => !v)} className="self-start text-sm font-semibold text-indigo-800 underline">
+          {showAll ? 'Show the top ' + initial + ' only' : `Show all ${rows.length} fixes`}
+        </button>
+      ) : null}
     </div>
   );
 }

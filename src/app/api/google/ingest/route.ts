@@ -10,6 +10,7 @@ import { analyzeLm, LM_SIGNUP_ACTION } from '../../../../lib/google/lm';
 import { analyzeLanding } from '../../../../lib/google/lm-landing';
 import { lmAlerts } from '../../../../lib/google/lm-alerts';
 import { markAlerts } from '../../../../lib/stark/alerts';
+import { listUtmLinks } from '../../../../lib/stark/utm-links';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -70,7 +71,9 @@ export async function POST(req: Request) {
     try {
       const action = body.signup_action ? String(body.signup_action) : LM_SIGNUP_ACTION;
       const a = analyzeLm(tabs, action);
-      const list = lmAlerts(tabs, a, analyzeLanding(tabs, a), action);
+      let links: { campaign: string; createdAt: string }[] = [];
+      try { links = await listUtmLinks(b); } catch {}
+      const list = lmAlerts(tabs, a, analyzeLanding(tabs, a), action, links);
       alerts = await markAlerts(b, list);
     } catch (e) { alerts = { error: (e as Error).message, new: [] }; }
   }

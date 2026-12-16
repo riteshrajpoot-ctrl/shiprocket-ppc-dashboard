@@ -4,7 +4,7 @@ import type { LmAnalysis } from './lm';
 import type { LandingAnalysis } from './lm-landing';
 
 type Tabs = Record<string, any[]>;
-export type LmAlert = { key: string; severity: 'bad' | 'warn'; title: string; detail: string; section: 'tracking' | 'landing' | 'campaigns' };
+export type LmAlert = { key: string; severity: 'bad' | 'warn'; title: string; detail: string; section: 'tracking' | 'landing' | 'campaigns' | 'utm' };
 
 const s = (v: any) => (v === null || v === undefined ? '' : String(v));
 const n = (v: any) => { const x = Number(v); return isFinite(x) ? x : 0; };
@@ -15,7 +15,7 @@ const inr = (v: number) => '₹' + Math.round(v).toLocaleString('en-IN');
 const r0 = (v: number) => Math.round(v).toLocaleString('en-IN');
 const nice = (d: string) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 
-export function lmAlerts(tabs: Tabs, a: LmAnalysis, landing: LandingAnalysis | null, signupAction: string): LmAlert[] {
+export function lmAlerts(tabs: Tabs, a: LmAnalysis, landing: LandingAnalysis | null, signupAction: string, links: { campaign: string; createdAt: string }[] = []): LmAlert[] {
   const t = (k: string) => (Array.isArray(tabs[k]) ? tabs[k] : []);
   const out: LmAlert[] = [];
   const end = a.range.end;
@@ -101,6 +101,24 @@ export function lmAlerts(tabs: Tabs, a: LmAnalysis, landing: LandingAnalysis | n
     if (p.health.status === 'broken') out.push({ key: 'url-broken|' + p.page, severity: 'bad', section: 'landing', title: `Landing page broken: ${p.page} (HTTP ${p.health.code})`, detail: `${lc.campaign} spent ${inr(p.cost)} on it in 30 days.` });
     if (p.health.status === 'utm-dropped') out.push({ key: 'url-utm|' + p.page, severity: 'bad', section: 'landing', title: `Redirect drops the UTMs: ${p.page}`, detail: `It ends on ${p.health.finalUrl.split('?')[0]} without the UTMs, so ${lc.campaign}’s sign-ups lose their campaign.` });
   }));
+  // 5) Campaigns launched with a link from STARK's UTM builder: 3+ days later, Google Ads shows sign-ups but BigQuery
+  //    credits none to the campaign = the UTM isn't working (wrong name, lost on the website, not pasted).
+  if (t('ftr_daily').length) {
+    const bqTot: Record<string, number> = {};
+    t('ftr_daily').forEach((r) => { bqTot[s(r.utm_campaign)] = (bqTot[s(r.utm_campaign)] || 0) + n(r.signups); });
+    const adsTot: Record<string, number> = {};
+    Object.keys(suC).forEach((c) => { adsTot[c] = Object.keys(suC[c]).reduce((z, d) => z + suC[c][d], 0); });
+    t('conversions_daily').forEach((r) => { if (low(r.conversion_action) === low(signupAction) && !web[s(r.campaign)]) adsTot[s(r.campaign)] = (adsTot[s(r.campaign)] || 0) + n(r.conversions); });
+    const now = Date.parse(end + 'T23:59:59Z');
+    links.forEach((l) => {
+      const age = (now - Date.parse(l.createdAt)) / 86400000;
+      if (age < 3 || age > 30) return;
+      const ads = adsTot[l.campaign] || 0;
+      if (ads >= 5 && !(bqTot[l.campaign] || 0))
+        out.push({ key: 'launch|' + l.campaign, severity: 'bad', section: 'utm', title: `New campaign ${l.campaign}: sign-ups not reaching BigQuery`, detail: `Google Ads counts ${r0(ads)} sign-ups since launch, but no seller in BigQuery has this utm_campaign. Check the campaign name matches exactly and the Final URL suffix is set.` });
+    });
+  }
+
   // De-duplicate pages shared by several campaigns.
   const seen: Record<string, boolean> = {};
   return out.filter((x) => (seen[x.key] ? false : (seen[x.key] = true)));
