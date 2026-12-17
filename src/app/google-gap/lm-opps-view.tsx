@@ -45,7 +45,7 @@ const MOVE: Record<LocRow['move'], { label: string; cls: string }> = {
 
 export default function LmOppsView({ moves, gaps, demand, demandFetched, changes, hasChanges, locs, hidden, competitors }: {
   moves: Move[]; gaps: LmGaps | null; demand: DemandTheme[]; demandFetched: string | null; changes: PayChange[]; hasChanges: boolean;
-  locs: { rows: LocRow[]; avgCpf: number | null; appFree: boolean }; hidden: HiddenItem[]; competitors: React.ReactNode;
+  locs: { rows: LocRow[]; avgCpf: number | null; appFree: boolean }; hidden: HiddenItem[]; competitors: React.ReactNode | null;
 }) {
   return (
     <div className="flex flex-col gap-6">
@@ -56,7 +56,8 @@ export default function LmOppsView({ moves, gaps, demand, demandFetched, changes
         <p className="mt-1 text-xs text-slate-500"><b className="text-slate-700">✕ Not applicable</b> on any idea hides it for good: you pick a reason, and STARK never suggests it, or the same idea reworded, again. Undo from “Hidden” at the bottom.</p>
       </div>
 
-      {/* 4 · best moves */}
+      {/* 4 · best moves: shown in Overview's top 5 actions since the 7-section layout */}
+      {moves.length ? (
       <section aria-labelledby="moves-h" className="rounded-2xl bg-slate-900 p-5 text-white lg:p-6">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2 id="moves-h" className="text-xl font-bold">4 · This week’s 3 best moves</h2>
@@ -79,6 +80,7 @@ export default function LmOppsView({ moves, gaps, demand, demandFetched, changes
           </div>
         ) : <p className="mt-4 text-sm text-slate-400">No move stands out this week.</p>}
       </section>
+      ) : null}
 
       {/* 1 · missing keywords */}
       <Block id="gaps" n={1} title="Missing keywords in your ad groups"
@@ -163,8 +165,8 @@ export default function LmOppsView({ moves, gaps, demand, demandFetched, changes
       </Block>
 
       {/* 5 · what changed in who pays */}
-      <Block id="changes" n={5} title="What changed in who pays" right={<span className="text-xs text-slate-500">Each group vs its own last 12 weeks · BigQuery</span>}
-        sub="Shows a group only when its pay rate (FTR ÷ sign-ups) moved 15% or more against its own usual level. No fixed comparisons such as brand vs non-brand, so this block is empty when nothing changed.">
+      <Block id="changes" n={5} title="What changed in who reaches FTR" right={<span className="text-xs text-slate-500">Each group vs its own last 12 weeks · BigQuery</span>}
+        sub="Shows a group only when its sign-up → FTR % moved 15% or more against its own usual level. No fixed comparisons such as brand vs non-brand, so this block is empty when nothing changed.">
         {!hasChanges ? <Waiting>Arrives with data script v16 (it adds the 12-week comparison and the drill-down).</Waiting> : changes.length ? (
           <div className="flex flex-col gap-4">
             {changes.slice(0, 3).map((c) => {
@@ -177,7 +179,7 @@ export default function LmOppsView({ moves, gaps, demand, demandFetched, changes
                       <div key={r.label}>
                         <div className="flex justify-between gap-2 text-xs tabular-nums text-slate-700"><span className="whitespace-nowrap">{r.label}</span><span className="text-right">{num(r.su)} sign-ups → <b>{num(r.ftr)} FTR</b></span></div>
                         <div className="mt-1 h-2.5 rounded bg-slate-100"><div className="h-2.5 rounded" style={{ width: `${Math.max(4, (r.rate / max) * 100)}%`, background: i === 1 && r.rate < c.rows[0].rate ? '#b45309' : '#047857' }} /></div>
-                        <p className="mt-0.5 text-xs font-bold tabular-nums" style={{ color: i === 1 && r.rate < c.rows[0].rate ? '#b45309' : '#047857' }}>{(r.rate * 100).toFixed(1)}% pay</p>
+                        <p className="mt-0.5 text-xs font-bold tabular-nums" style={{ color: i === 1 && r.rate < c.rows[0].rate ? '#b45309' : '#047857' }}>{(r.rate * 100).toFixed(1)}% reach FTR</p>
                       </div>
                     ))}
                     <p className="text-[11px] text-slate-500">{c.src}</p>
@@ -252,8 +254,8 @@ export default function LmOppsView({ moves, gaps, demand, demandFetched, changes
         ) : <Waiting>Arrives with data script v16.</Waiting>}
       </Block>
 
-      {/* 7 · competitors */}
-      <Block n={7} title="Competitors this week" right={<span className="text-xs text-slate-500">Meta + Google + YouTube ad libraries</span>}>{competitors}</Block>
+      {/* 7 · competitors: now its own section */}
+      {competitors ? <Block n={7} title="Competitors this week" right={<span className="text-xs text-slate-500">Meta + Google + YouTube ad libraries</span>}>{competitors}</Block> : null}
 
       <HiddenList business="lm" items={hidden} />
     </div>

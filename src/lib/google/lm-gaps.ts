@@ -171,7 +171,7 @@ export function analyzeGaps(tabs: Tabs, a: LmAnalysis, market: { list: KwTrend[]
     const g = groups[gk], cm = camp[g.campaign], kws = byGroup[gk];
     const hits = pot.filter((p) => kws.some((k) => low(p.term).includes(k.keyword) || k.keyword.includes(low(p.term))));
     const su = hits.reduce((z, p) => z + p.signups, 0);
-    const parts = [`${cm.ftrRate !== null ? (cm.ftrRate * 100).toFixed(1) + '% of this campaign’s sign-ups pay' : 'Pays'} (${inr(cm.costPerFtr!)} per FTR${nbAvg ? `, Non-brand avg ${inr(nbAvg)}` : ''})`];
+    const parts = [`${cm.ftrRate !== null ? (cm.ftrRate * 100).toFixed(1) + '% of this campaign’s sign-ups reach FTR' : 'Reaches FTR'} (${inr(cm.costPerFtr!)} per FTR${nbAvg ? `, Non-brand avg ${inr(nbAvg)}` : ''})`];
     return { campaign: g.campaign, adGroup: g.adGroup, keywords: kws, payRate: cm.ftrRate, campCpf: cm.costPerFtr!, closeTo: g.sample, evidence: parts.join(' · ') };
   }).sort((p, q) => Math.min(...p.keywords.map((k) => k.estCpf)) - Math.min(...q.keywords.map((k) => k.estCpf)));
 

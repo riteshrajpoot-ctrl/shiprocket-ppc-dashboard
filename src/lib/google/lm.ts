@@ -61,6 +61,7 @@ const n = (v: any) => { const x = Number(v); return isFinite(x) ? x : 0; };
 // "BigQuery credits 82 sign-ups for 342 in Google Ads over the last 4 weeks (0.24 each), down from 1.10 each before"
 function utmLostText(u: LmUtm): string {
   const d = (w: string) => new Date(w + 'T00:00:00Z').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+  if (u.status === 'fewer') return `BigQuery sign-ups fell to ${Math.round(u.utmSignups)} for ${Math.round(u.adsSignups)} in Google Ads over the last 4 weeks (${(u.capture || 0).toFixed(2)} each, was ${(u.baseCapture || 0).toFixed(2)})${u.since ? ` from the week of ${d(u.since)}` : ''}, but FTR held (${(u.ftrPerWeek || 0).toFixed(1)} a week vs ${(u.ftrPerWeekBefore || 0).toFixed(1)} before): non-paying sign-ups stopped, the UTM still works`;
   if (u.status === 'none') return `Google Ads counted ${Math.round(u.adsSignups)} sign-ups in the last 4 weeks but BigQuery credits none to this campaign${u.since ? ` (since ${d(u.since)})` : ''}`;
   return `BigQuery credits ${Math.round(u.utmSignups)} sign-ups for ${Math.round(u.adsSignups)} in Google Ads over the last 4 weeks (${(u.capture || 0).toFixed(2)} each), down from ${(u.baseCapture || 0).toFixed(2)} each in the 12 weeks before${u.since ? `, since the week of ${d(u.since)}` : ''}`;
 }
@@ -147,7 +148,9 @@ export type LmUtm = {
   baseCapture: number | null;    // the same ratio in the 12 weeks before
   vsTypical: number | null;      // capture ÷ baseCapture (this campaign vs its own past)
   since: string | null;          // first week (Monday) of the drop
-  status: 'ok' | 'low' | 'none' | 'high' | 'unknown';
+  status: 'ok' | 'low' | 'none' | 'high' | 'unknown' | 'fewer';   // fewer = BigQuery sign-ups fell but payers held: non-paying sign-ups stopped, UTM still works
+  ftrPerWeek: number | null;     // first recharges credited to the campaign per week, last 4 weeks (bq_signups_weekly ftr_am)
+  ftrPerWeekBefore: number | null; // the same in the 12 weeks before
   termPct: number | null;        // share of 90-day UTM sign-ups with a real keyword in utm_term
   termIssue: string | null;      // e.g. 'utm_term is fixed to "Keyword"'
   keywordFtrOk: boolean;         // keyword-level FTR can be used for this campaign
@@ -384,7 +387,12 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION, l
   const weekSet: Record<string, boolean> = {};
   t('signups_weekly').forEach((r) => { const w = dateOf(r.week), c = s(r.campaign); const m = wAds[c] || (wAds[c] = {}); m[w] = (m[w] || 0) + n(r.signups); weekSet[w] = true; });
   let bqLast = '';
-  t('bq_signups_weekly').forEach((r) => { const w = dateOf(r.week), c = s(r.utm_campaign); const m = wBq[c] || (wBq[c] = {}); m[w] = (m[w] || 0) + n(r.signups); if (w > bqLast) bqLast = w; });
+  const wFtr: Record<string, Record<string, number>> = {};
+  let hasWeeklyFtr = false;
+  t('bq_signups_weekly').forEach((r) => {
+    const w = dateOf(r.week), c = s(r.utm_campaign); const m = wBq[c] || (wBq[c] = {}); m[w] = (m[w] || 0) + n(r.signups); if (w > bqLast) bqLast = w;
+    if (r.ftr_am !== undefined && r.ftr_am !== '') { hasWeeklyFtr = true; const f = wFtr[c] || (wFtr[c] = {}); f[w] = (f[w] || 0) + n(r.ftr_am); }
+  });
   const hasWeekly = t('signups_weekly').length > 0 && t('bq_signups_weekly').length > 0;
   // A week counts once it is over in both sources (BigQuery may lag a day or two).
   const lastFull = ftrMax && ftrMax < end ? ftrMax : end;
@@ -401,7 +409,13 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION, l
       if (us === 0) status = 'none';
       else if (adB >= 40 && usB > 0 && vs !== null) status = vs < R.utmLostVsOwn ? 'low' : 'ok';
     }
-    if (status === 'low' || status === 'none') {
+    // Payer check: if the UTM were really lost, the campaign's first recharges would fall too. If they held while
+    // BigQuery sign-ups fell, the sign-ups that disappeared were non-paying ones (junk, duplicates, a stricter sign-up
+    // step), and the UTM still works.
+    const F = wFtr[name];
+    const fNow = hasWeeklyFtr && recentW.length ? sumW(F, recentW) / recentW.length : null, fBefore = hasWeeklyFtr && baseW.length ? sumW(F, baseW) / baseW.length : null;
+    if (status === 'low' && fNow !== null && fBefore !== null && fBefore >= 2 && fNow >= fBefore * 0.7) status = 'fewer';
+    if (status === 'low' || status === 'none' || status === 'fewer') {
       // Earliest week from which every week stays well under the campaign's old ratio.
       for (let k = utmWeeks.length - 1; k >= 0; k--) {
         const w = utmWeeks[k], a1 = (A && A[w]) || 0, b1 = (B && B[w]) || 0;
@@ -433,7 +447,7 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION, l
         else if (now && !now.utm_campaign) fixNote = 'Note: these ads carry no utm_campaign. STARK leaves that as it is; add it by hand only if you mean to.';
       }
     }
-    return { adsSignups: ad, utmSignups: us, capture, baseCapture, vsTypical: vs, since, status, termPct, termIssue, keywordFtrOk: hasTermQ && !termIssue && termPct !== null && termPct >= 0.8 && status === 'ok',
+    return { adsSignups: ad, utmSignups: us, capture, baseCapture, vsTypical: vs, since, status, ftrPerWeek: fNow, ftrPerWeekBefore: fBefore, termPct, termIssue, keywordFtrOk: hasTermQ && !termIssue && termPct !== null && termPct >= 0.8 && status === 'ok',
       currentUtm: now ? utmString(now) || '(no UTMs)' : null, fixUtm, fixNote };
   };
 

@@ -91,7 +91,7 @@ export function lmAlerts(tabs: Tabs, a: LmAnalysis, landing: LandingAnalysis | n
       const m = suC[c], b = bqC[c] || {};
       const a7 = sumDays(m, 0, 6), b7 = sumDays(b, 0, 6), a28 = sumDays(m, 7, 34), b28 = sumDays(b, 7, 34);
       if (a7 >= 25 && a28 >= 50 && b28 > 0 && b7 / a7 < 0.4 * (b28 / a28))
-        out.push({ key: 'utm-camp|' + c + '|' + last, severity: 'warn', section: 'tracking', title: `${c}: UTM no longer reaching BigQuery`, detail: `Last 7 days: ${r0(b7)} BigQuery sign-ups for ${r0(a7)} Google Ads sign-ups, against ${(b28 / a28).toFixed(1)} per sign-up before. Check whether its ad URLs, URL suffix or landing page changed.` });
+        out.push({ key: 'utm-camp|' + c + '|' + last, severity: 'warn', section: 'tracking', title: `${c}: UTM no longer reaching BigQuery`, detail: `Last 7 days: ${r0(b7)} BigQuery sign-ups for ${r0(a7)} Google Ads sign-ups, against ${(b28 / a28).toFixed(1)} per sign-up before. Check whether its ad URLs, URL suffix or landing page changed. If its FTR holds over the next weeks, it was non-paying sign-ups that stopped, not the UTM (STARK then marks it “Fewer junk sign-ups · FTR steady”).` });
     });
   }
 

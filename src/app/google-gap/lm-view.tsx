@@ -17,6 +17,9 @@ import { analyzeOpps, type LmOpps } from '../../lib/google/lm-opps';
 import { analyzeGaps, type LmGaps } from '../../lib/google/lm-gaps';
 import { marketDemand, payChanges, locations, bestMoves } from '../../lib/google/lm-opps2';
 import LmOppsView from './lm-opps-view';
+import { OverviewV2, CampaignsTable, CopyV2, CompetitorsV2, TrackingTop, topActions } from './lm-sections';
+import { analyzeCharts } from '../../lib/google/lm-charts';
+import { competitorSearches } from '../../lib/google/lm-comp';
 import { BUSINESSES } from '../../lib/stark/businesses';
 import { getKeywordTrends } from '../../lib/stark/keyword-trends';
 import { listUtmLinks, type UtmLink } from '../../lib/stark/utm-links';
@@ -32,34 +35,29 @@ import { getIntents } from '../../lib/stark/intents';
 import { ruleIntent, type TermIntent } from '../../lib/google/intent-rules';
 import type { Business } from '../../lib/stark/businesses';
 import { getGoogleSnapshot } from '../../lib/google';
-import { analyzeLm, signupsCount, LM_RULES, LM_SIGNUP_ACTION, type LmAnalysis, type SectionKey, type Group, type CampaignVerdict } from '../../lib/google/lm';
+import { analyzeLm, rateLmAssets, signupsCount, LM_RULES, LM_SIGNUP_ACTION, type LmAnalysis, type SectionKey, type Group, type CampaignVerdict } from '../../lib/google/lm';
 
 // STARK 2.0 · LM Google Search intelligence: one page, seven sections, picked from the left menu.
 
-type Params = { s?: string; c?: string; k?: string; g?: string; all?: string; p?: string; from?: string; to?: string; bf?: string; bt?: string; af?: string; at?: string; sc?: string };
+type Params = { s?: string; q?: string; c?: string; k?: string; g?: string; all?: string; p?: string; from?: string; to?: string; bf?: string; bt?: string; af?: string; at?: string; sc?: string };
 
+// Seven sections (design agreed 17 Dec 2026). Old links still work: impact → Overview, budget → Campaigns,
+// landing → Tracking; the UTM builder keeps its own page (?s=utm), opened from Tracking and Opportunities.
 const SECTIONS: { key: SectionKey; label: string; hint: string }[] = [
-  { key: 'overview', label: 'Overview', hint: 'Money at stake and the fix list' },
-  { key: 'impact', label: 'Impact', hint: 'What approved changes saved' },
-  { key: 'campaigns', label: 'Campaigns & ad groups', hint: 'Each campaign against its own group' },
-  { key: 'keywords', label: 'Keywords & search terms', hint: 'Wasted, irrelevant, missed winners' },
-  { key: 'copy', label: 'Ad copy', hint: 'Best and Low lines per ad group' },
-  { key: 'competitors', label: 'Competitors & auctions', hint: 'Brand, non-brand, competitor searches' },
-  { key: 'budget', label: 'Budget & savings', hint: 'Take from, give to' },
-  { key: 'landing', label: 'Landing pages', hint: 'Pages, UTMs and URL checks per campaign' },
-  { key: 'opportunities', label: 'Opportunities', hint: 'Who pays, what’s trending, what to launch' },
-  { key: 'utm', label: 'UTM builder', hint: 'Tracking links for new campaigns' },
-  { key: 'tracking', label: 'Tracking health', hint: 'Is Google counting the right thing?' },
+  { key: 'overview', label: 'Overview', hint: 'Top 5 actions, trends, money split' },
+  { key: 'campaigns', label: 'Campaigns & budget', hint: 'Each campaign on FTR, where to move money' },
+  { key: 'keywords', label: 'Wasted spend', hint: 'Searches and keywords to block' },
+  { key: 'copy', label: 'Ad copy', hint: 'Every line rated, what to rewrite' },
+  { key: 'opportunities', label: 'Opportunities', hint: 'Missing keywords, demand, locations' },
+  { key: 'competitors', label: 'Competitors', hint: 'Share, auctions, rival searches, new ads' },
+  { key: 'tracking', label: 'Tracking & landing pages', hint: 'UTMs, goals, pages, URL checks' },
 ];
+const SECTION_ALIAS: Record<string, SectionKey> = { impact: 'overview', budget: 'campaigns', landing: 'tracking' };
 const KW_TABS: { key: string; label: string }[] = [
   { key: 'wasted', label: 'Wasted search terms' },
   { key: 'words', label: 'Costly words' },
-  { key: 'intent', label: 'Search intent' },
-  { key: 'potential', label: 'Potential keywords' },
-  { key: 'winners', label: 'Missed winners (keyword gap)' },
-  { key: 'quality', label: 'Not relevant / low Quality Score' },
-  { key: 'dupes', label: 'Competing keywords' },
-  { key: 'priority', label: 'Priority keywords' },
+  { key: 'intent', label: 'By search intent' },
+  { key: 'quality', label: 'Keyword health' },
 ];
 
 const inr = (v: number) => '₹' + Math.round(v).toLocaleString('en-IN');
@@ -163,6 +161,9 @@ const loadLm = unstable_cache(async () => {
   try { market = await getKeywordTrends('lm'); } catch {}
   const opps = analyzeOpps(snap.tabs, a, market);
   const gaps = analyzeGaps(snap.tabs, a, market, BUSINESSES.lm.competitors);
+  const charts = analyzeCharts(snap.tabs, a, signupAction);
+  const compSearch = competitorSearches(snap.tabs, a, BUSINESSES.lm.competitors, a.range.termDays);
+  const assets = rateLmAssets(snap.tabs).sort((p, q) => q.impressions - p.impressions).slice(0, 800);
   const opps2 = { demand: marketDemand(snap.tabs, a, market), demandFetched: market.fetchedAt, changes: payChanges(snap.tabs), locs: locations(snap.tabs) };
   const alerts = lmAlerts(snap.tabs, a, landing, signupAction, links);
   a.counts.landing = landing.counts.bad + landing.counts.warn;
@@ -186,8 +187,8 @@ const loadLm = unstable_cache(async () => {
   }).sort((p, q) => q.clicks - p.clicks).slice(0, 25);
   const utm = { campaigns: a.campaigns.map((c) => c.name), pages: utmPages, log };
   a.counts.tracking += alerts.filter((x) => x.section === 'tracking').length;
-  return { receivedAt: snap.receivedAt, generatedAt: snap.generatedAt, signupAction, labelStatus, a, landing, alerts, opps, gaps, opps2, utm };
-}, ['lm-google-analysis-v10-design'], { revalidate: 3600, tags: ['google-gap'] });
+  return { receivedAt: snap.receivedAt, generatedAt: snap.generatedAt, signupAction, labelStatus, a, landing, alerts, opps, gaps, opps2, utm, charts, compSearch, assets };
+}, ['lm-google-analysis-v11-seven'], { revalidate: 3600, tags: ['google-gap'] });
 
 export default async function LmGoogleView({ business, searchParams }: { business: Business; searchParams: Params }) {
   let data;
@@ -202,20 +203,21 @@ export default async function LmGoogleView({ business, searchParams }: { busines
   const { a, signupAction } = data;
   const snap = data;
 
-  const section: SectionKey = (SECTIONS.find((x) => x.key === searchParams.s) || SECTIONS[0]).key;
+  const wanted = (SECTION_ALIAS[searchParams.s || ''] || searchParams.s) as string;
+  const section: SectionKey = searchParams.s === 'utm' ? 'utm' : (SECTIONS.find((x) => x.key === wanted) || SECTIONS[0]).key;
   // Negatives already proposed (live from the database, not cached), so nothing is proposed twice.
   let negs: NegativeChange[] = [];
   let negNote = '';
-  if (section === 'keywords') {
+  if (section === 'keywords' || section === 'competitors') {
     try { negs = await listNegatives('lm'); } catch (e) { negNote = (e as Error).message; }
   }
   let urlFixes: UrlFix[] = [];
   let urlNote = '';
-  if (section === 'landing' || section === 'tracking') {
+  if (section === 'tracking') {
     try { urlFixes = await listUrlFixes('lm'); } catch (e) { urlNote = (e as Error).message; }
   }
   let comp: CompData | null = null;
-  if (section === 'opportunities') {
+  if (section === 'competitors') {
     comp = { highlights: [], usps: null, ideas: null, trackerRun: '', note: '' };
     try { const intel = await getIntelligence('lm'); comp.highlights = recentHighlights(intel); comp.trackerRun = intel.generatedAt; } catch (e) { comp.note = (e as Error).message; }
     try { comp.usps = await getUsps('lm'); } catch {}
@@ -243,8 +245,15 @@ export default async function LmGoogleView({ business, searchParams }: { busines
   const locsShown = o2 ? { ...o2.locs, rows: o2.locs.rows.map((r) => (r.move !== 'keep' && !shown('idea', `geo ${r.state} ${r.move}`) ? { ...r, move: 'keep' as const } : r)) } : { rows: [], avgCpf: null, appFree: false };
   const moves = bestMoves(a, gapsShown, changesShown, locsShown, (k) => shown('idea', k));
   if (opps) a.counts.opportunities = moves.length + (gapsShown ? gapsShown.rows.reduce((z, r) => z + r.keywords.length, 0) : 0);
-  const impact = section === 'impact' ? await loadLmImpact() : null;
-  const savings = section === 'impact' ? await loadSavings(searchParams) : null;
+  const impact = section === 'overview' ? await loadLmImpact().catch(() => null) : null;
+  const savings = section === 'overview' ? await loadSavings(searchParams).catch(() => null) : null;
+  const actions = topActions(a, moves, (k) => shown('idea', k));
+  const proposedNeg: Record<string, string> = {};
+  negs.forEach((nc) => { if (nc.op === 'add' && ['queued', 'awaiting', 'preview', 'applied'].indexOf(nc.status) >= 0) proposedNeg[`${nc.campaign}|${nc.adGroup}|${nc.text}|${nc.matchType}`.toLowerCase()] = nc.status === 'applied' ? 'Added' : 'Sent for approval'; });
+  a.counts.overview = actions.length;
+  a.counts.campaigns = (a.counts.campaigns || 0) + (a.counts.budget || 0);
+  a.counts.tracking = (a.counts.tracking || 0) + (a.counts.landing || 0);
+  a.counts.competitors = data.compSearch ? data.compSearch.rows.filter((x) => x.action !== 'Keep').length : a.counts.competitors;
   const all = searchParams.all === '1';
   const link = (p: Params) => {
     const q = new URLSearchParams({ b: 'lm' });
@@ -276,7 +285,7 @@ export default async function LmGoogleView({ business, searchParams }: { busines
         <div className="mx-auto flex max-w-7xl flex-col gap-6 px-6 py-6 lg:flex-row lg:px-8">
           <nav aria-label="Google sections" className="flex shrink-0 flex-col gap-1 lg:sticky lg:top-20 lg:w-64 lg:self-start">
             {SECTIONS.map((x) => {
-              const on = x.key === section;
+              const on = x.key === section || (section === 'utm' && x.key === 'tracking');
               const c = a.counts[x.key];
               return (
                 <Link key={x.key} href={`/google-gap?b=lm&s=${x.key}`} aria-current={on ? 'page' : undefined}
@@ -294,22 +303,18 @@ export default async function LmGoogleView({ business, searchParams }: { busines
           <main className="flex min-w-0 flex-1 flex-col gap-6">
             <StaleBanner receivedAt={snap.receivedAt} script="Stark-LM-google-ads" />
             {section !== 'tracking' && <AlertsBanner alerts={data.alerts || []} />}
-            {section === 'overview' && <Overview a={a} />}
-            {section === 'impact' && savings && <LmSavingsView data={savings.data} note={savings.note} />}
-            {section === 'impact' && impact && <LmImpactView impact={impact.impact} note={impact.note} />}
-            {section === 'campaigns' && <Campaigns a={a} params={searchParams} link={link} />}
+            {section === 'overview' && <OverviewV2 a={a} charts={data.charts || null} actions={actions} impact={<>{savings ? <LmSavingsView data={savings.data} note={savings.note} /> : null}{impact ? <LmImpactView impact={impact.impact} note={impact.note} /> : null}</>} />}
+            {section === 'campaigns' && <><CampaignsTable a={a} charts={data.charts || null} open={searchParams.c} link={(c) => link({ c })} utmBadge={(c) => <UtmBadge c={c} />} />{searchParams.c ? <AdGroupsCard a={a} name={searchParams.c} close={link({ c: undefined })} /> : null}<Budget a={a} /></>}
             {section === 'keywords' && <Keywords a={a} params={searchParams} link={link} all={all} negs={negs} negNote={negNote} labelStatus={data.labelStatus} />}
-            {section === 'copy' && <Copy a={a} link={link} all={all} />}
-            {section === 'competitors' && <Competitors a={a} />}
-            {section === 'budget' && <Budget a={a} />}
-            {section === 'landing' && data.landing && <Landing a={a} l={data.landing} fixes={urlFixes} note={urlNote} />}
-            {section === 'opportunities' && opps && <LmOppsView moves={moves} gaps={gapsShown} demand={o2 ? o2.demand : []} demandFetched={o2 ? o2.demandFetched : null} changes={changesShown} hasChanges={!!o2 && o2.changes.has} locs={locsShown} hidden={hidden} competitors={<CompetitorsInner comp={comp} hidden={hidden} />} />}
+            {section === 'copy' && <CopyV2 a={a} assets={data.assets || []} />}
+            {section === 'competitors' && <CompetitorsV2 a={a} cs={data.compSearch || null} proposed={proposedNeg} ads={<CompetitorsInner comp={comp} hidden={hidden} />} />}
+            {section === 'opportunities' && opps && <LmOppsView moves={[]} gaps={gapsShown} demand={o2 ? o2.demand : []} demandFetched={o2 ? o2.demandFetched : null} changes={changesShown} hasChanges={!!o2 && o2.changes.has} locs={locsShown} hidden={hidden} competitors={null} />}
             {section === 'utm' && data.utm && (
               <Card title="UTM builder" sub="Make the tracking link for a new campaign. It uses the same source and medium values as the existing data, names the campaign the way the account does, and adds utm_term={keyword} for Search, so sign-ups and first recharges are credited to the right campaign and keyword from day one.">
                 <UtmBuilder business="lm" campaigns={data.utm.campaigns} pages={data.utm.pages} log={data.utm.log} />
               </Card>
             )}
-            {section === 'tracking' && <><AlertsBanner alerts={data.alerts || []} full /><Tracking a={a} fixes={urlFixes} /></>}
+            {section === 'tracking' && <><AlertsBanner alerts={data.alerts || []} full /><TrackingTop a={a} />{data.landing ? <Landing a={a} l={data.landing} fixes={urlFixes} note={urlNote} /> : null}<details className="rounded-2xl border border-slate-200 bg-white p-5"><summary className="cursor-pointer text-lg font-bold">Tracking details and one-click UTM fixes</summary><div className="mt-4 flex flex-col gap-6"><Tracking a={a} fixes={urlFixes} /></div></details><div className="flex justify-end"><Link href="/google-gap?b=lm&s=utm" className="inline-flex min-h-[44px] items-center rounded-lg bg-indigo-600 px-4 text-sm font-bold text-white hover:bg-indigo-700">+ Make a tracking link (UTM builder)</Link></div></>}
           </main>
         </div>
       </div>
@@ -546,145 +551,36 @@ function Delta({ v, goodUp }: { v: number | null; goodUp: boolean }) {
   return <span className={Math.abs(v) < 3 ? 'text-slate-500' : good ? 'font-medium text-emerald-700' : 'font-medium text-red-700'}>{v > 0 ? '+' : ''}{v}% vs prior week</span>;
 }
 
-function Overview({ a }: { a: LmAnalysis }) {
-  const T = a.totals;
-  return (
-    <>
-      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-        <Kpi label="Web spend (7 days)" value={inr(T.spend)} sub={<Delta v={change(T.spend, T.prevSpend)} goodUp />} />
-        <Kpi label="Sign-ups" value={num(T.signups)} sub={<Delta v={change(T.signups, T.prevSignups)} goodUp />} />
-        <Kpi label="Cost per sign-up" value={cps(T.cps)} sub={<Delta v={change(T.cps, T.prevCps)} goodUp={false} />} />
-        <Kpi label="Money at stake / week" value={inr(a.atStake)} tone="border-orange-300" sub="Spend the fix list below could save or move" />
-      </div>
-      {a.range.hasFtr ? (
-        <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-          <Kpi label="First recharges (FTR AM)" value={num(T.ftr)} tone="border-emerald-300" sub={`first recharges ${day(a.range.ftrStart)}–${day(a.range.ftrEnd)}, credited to the sign-up campaign (same as Metabase)`} />
-          <Kpi label="Cost per FTR" value={cps(T.costPerFtr)} tone="border-emerald-300" sub={`web spend ${inr(T.ftrSpend)} in the same dates`} />
-          <Kpi label="FTR ÷ sign-ups" value={T.ftrRate === null ? '—' : (T.ftrRate * 100).toFixed(1) + '%'} sub={`${num(T.ftrSignups)} sign-ups in the same dates (BigQuery, Google UTM)`} />
-          <Kpi label="New-seller FTR" value={num(T.newFtr)} sub="of those sign-ups, recharged within 7 days; the rest of FTR AM came from older sign-ups" />
-        </div>
-      ) : null}
-
-      <Card title="Fix list, biggest money first" sub="Each line opens the section with the detail. Savings are per week; growth items have no rupee figure because they add sign-ups.">
-        {a.fixes.length ? (
-          <ol className="flex flex-col divide-y divide-slate-100">
-            {a.fixes.map((f, i) => (
-              <li key={i} className="flex flex-wrap items-start justify-between gap-3 py-3">
-                <div className="min-w-0 flex-1">
-                  <Link href={`/google-gap?b=lm&s=${f.section}`} className="font-semibold text-indigo-800 underline-offset-2 hover:underline">{f.title}</Link>
-                  <p className="text-sm text-slate-600">{f.detail}</p>
-                </div>
-                {f.kind === 'save' ? <span className="whitespace-nowrap font-bold tabular-nums text-orange-800">{inr(f.perWeek)}/wk</span>
-                  : <Chip cls={f.kind === 'grow' ? 'bg-emerald-100 text-emerald-800' : 'bg-violet-100 text-violet-800'}>{f.kind === 'grow' ? 'More sign-ups' : 'Fix'}</Chip>}
-              </li>
-            ))}
-          </ol>
-        ) : <Empty>Nothing to fix this week.</Empty>}
-      </Card>
-
-      <Card title="Where the money goes (7 days)" sub="All Google spend. Cost per sign-up is shown for web campaigns only; app campaigns are judged on app sign-ups.">
-        <Table head={['Group', 'Spend', 'Share', 'Sign-ups', 'Cost/sign-up', 'FTR AM (28d)', 'Cost/FTR (28d)', 'Campaigns']}>
-          {a.mix.map((m) => (
-            <tr key={m.group} className="border-b border-slate-100">
-              <td className={td}><span className={`mr-2 inline-block h-2.5 w-2.5 rounded-sm ${GROUP_COLOR[m.group]}`} aria-hidden />{m.group}</td>
-              <td className={tdn}>{inr(m.spend)}</td>
-              <td className={tdn}>
-                <span className="inline-flex items-center gap-2"><span className="hidden h-2 w-24 rounded bg-slate-100 sm:inline-block"><span className={`block h-2 rounded ${GROUP_COLOR[m.group]}`} style={{ width: `${Math.max(2, m.share * 100)}%` }} /></span>{pct(m.share)}</span>
-              </td>
-              <td className={tdn}>{m.cps === null ? '—' : num(m.signups)}</td>
-              <td className={tdn}>{cps(m.cps)}</td>
-              <td className={tdn}>{a.range.hasFtr ? num(m.ftr) : '—'}</td>
-              <td className={`${tdn} font-semibold`}>{cps(m.costPerFtr)}</td>
-              <td className={tdn}>{m.campaigns}</td>
-            </tr>
-          ))}
-        </Table>
-      </Card>
-
-      {a.range.hasFtr && a.ftrChannels && a.ftrChannels.length ? (
-        <Card title={`First recharges by channel, ${day(a.range.ftrStart)}–${day(a.range.ftrEnd)}`} sub="All sellers in BigQuery, by the UTM they signed up with. FTR AM: first recharges in these dates, whenever the seller signed up. New-seller FTR: signed up in these dates and recharged within 7 days.">
-          <Table head={['Channel', 'FTR AM', 'Share', 'Sign-ups', 'New-seller FTR', 'New-seller rate']}>
-            {a.ftrChannels.map((c) => (
-              <tr key={c.channel} className={`border-b border-slate-100 ${c.channel === 'Google Ads (this account)' ? 'bg-emerald-50/60 font-semibold' : ''}`}>
-                <td className={td}>{c.channel}</td>
-                <td className={tdn}>{num(c.ftr)}</td>
-                <td className={tdn}>{pct(c.share)}</td>
-                <td className={tdn}>{num(c.signups)}</td>
-                <td className={tdn}>{num(c.newFtr)}</td>
-                <td className={tdn}>{c.signups > 0 ? ((c.newFtr / c.signups) * 100).toFixed(1) + '%' : '—'}</td>
-              </tr>
-            ))}
-          </Table>
-        </Card>
-      ) : null}
-    </>
-  );
-}
-
 function UtmBadge({ c }: { c: LmAnalysis['campaigns'][number] }) {
   const u = c.utm;
   if (!u) return null;
   if (u.status === 'low' || u.status === 'none') return <span className="mt-1 inline-block whitespace-nowrap rounded bg-red-100 px-1.5 py-0.5 text-[11px] font-semibold text-red-800" title={`Last 4 weeks: ${Math.round(u.adsSignups)} Google Ads sign-ups, ${Math.round(u.utmSignups)} credited in BigQuery (${(u.capture || 0).toFixed(2)} each; before: ${(u.baseCapture || 0).toFixed(2)}). FTR follows the sign-up UTM, so it is undercounted.`}>UTM lost vs its past</span>;
+  if (u.status === 'fewer') return <span className="mt-1 inline-block whitespace-nowrap rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-800" title={`Last 4 weeks: ${Math.round(u.adsSignups)} Google Ads sign-ups, ${Math.round(u.utmSignups)} in BigQuery (${(u.capture || 0).toFixed(2)} each; before ${(u.baseCapture || 0).toFixed(2)}). FTR held: ${(u.ftrPerWeek || 0).toFixed(1)} a week vs ${(u.ftrPerWeekBefore || 0).toFixed(1)} before. The sign-ups that disappeared were non-paying ones; FTR is still counted correctly.`}>Fewer junk sign-ups · FTR steady</span>;
   if (u.status === 'high') return <span className="mt-1 inline-block whitespace-nowrap rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800" title={`${Math.round(u.adsSignups)} Google Ads sign-ups → ${Math.round(u.utmSignups)} in BigQuery. FTR may be overcounted.`}>UTM over-credited</span>;
   if (u.termIssue && c.group !== 'PMax') return <span className="mt-1 inline-block whitespace-nowrap rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600" title={u.termIssue}>keyword not tracked</span>;
   return null;
 }
 
-function Campaigns({ a, params, link }: { a: LmAnalysis; params: Params; link: (p: Params) => string }) {
-  const groups: Group[] = ['Brand', 'Non-brand', 'Competitor', 'PMax', 'App', 'Display'];
-  const g = groups.indexOf(params.g as Group) >= 0 ? (params.g as Group) : null;
-  const list = a.campaigns.filter((c) => (g ? c.group === g : c.group !== 'App' && c.group !== 'Display'));
-  const open = params.c ? a.campaigns.find((c) => c.name === params.c) : undefined;
-  const ags = open ? a.adGroups[open.name] || [] : [];
+function AdGroupsCard({ a, name, close }: { a: LmAnalysis; name: string; close: string }) {
+  const open = a.campaigns.find((c) => c.name === name);
+  if (!open) return null;
+  const ags = a.adGroups[open.name] || [];
   return (
-    <>
-      <div className="flex flex-wrap gap-2" role="group" aria-label="Campaign group">
-        <Link href={link({ g: undefined, c: undefined })} className={`rounded-full border px-3 py-1.5 text-sm ${!g ? 'border-indigo-600 bg-indigo-600 text-white' : 'border-slate-300 bg-white'}`}>All web</Link>
-        {groups.filter((x) => a.campaigns.some((c) => c.group === x)).map((x) => (
-          <Link key={x} href={link({ g: x, c: undefined })} className={`rounded-full border px-3 py-1.5 text-sm ${g === x ? 'border-indigo-600 bg-indigo-600 text-white' : 'border-slate-300 bg-white'}`}>{x}</Link>
-        ))}
-      </div>
-
-      {open ? (
-        <Card title={`Ad groups in ${open.name}`} sub={`7 days · campaign cost per sign-up ${cps(open.cps)} · judged against the campaign`} right={<Link href={link({ c: undefined, g: params.g })} className="text-sm text-indigo-700 underline">Close</Link>}>
-          {ags.length ? (
-            <Table head={['Ad group', 'Spend', 'Sign-ups', 'Cost/sign-up', 'Verdict']}>
-              {ags.map((x) => (
-                <tr key={x.name} className="border-b border-slate-100">
-                  <td className={td}>{x.name}<span className="block text-xs text-slate-500">{x.why}</span></td>
-                  <td className={tdn}>{inr(x.spend)}</td>
-                  <td className={tdn}>{num(x.signups)}</td>
-                  <td className={tdn}>{cps(x.cps)}</td>
-                  <td className={tdn}><Chip cls={AGV[x.verdict]}>{x.verdict}</Chip></td>
-                </tr>
-              ))}
-            </Table>
-          ) : <Empty>No ad group spend this week.</Empty>}
-        </Card>
-      ) : null}
-
-      <Card title="Campaigns, judged against their own group" sub={`Brand vs Brand, Non-brand vs Non-brand. Cut: ${inr(LM_RULES.cutMinSpend)}+ for ≤1 sign-up. Costly: ${LM_RULES.costlyRatio}× the group. Scale: cheaper than the group and losing ${Math.round(LM_RULES.scaleLostBudget * 100)}%+ of searches to budget. Click a campaign for its ad groups.${a.range.hasFtr ? ` With BigQuery: campaigns that spent ${inr(LM_RULES.ftrMinSpend)}+ between ${day(a.range.ftrStart)} and ${day(a.range.ftrEnd)} are judged on cost per first recharge (FTR AM, as in Metabase), not sign-ups.` : ''}`}>
-        <Table head={['Campaign', 'Spend', 'Sign-ups', 'Cost/sign-up', 'vs group', 'Shown', 'Lost: budget', 'Lost: rank', 'Cost/FTR', 'Verdict']}>
-          {list.map((c) => (
-            <tr key={c.name} className={`border-b border-slate-100 ${open && open.name === c.name ? 'bg-indigo-50' : ''}`}>
-              <td className={`${td} max-w-xs`}>
-                <Link href={link({ c: c.name, g: params.g })} className="font-medium text-indigo-800 hover:underline">{c.name}</Link>
-                <span className="block text-xs text-slate-500">{c.group} · {c.judgedOn === 'ftr' ? <b className="font-semibold text-emerald-800">on paying sellers: </b> : null}{c.why}</span>
-              </td>
-              <td className={tdn}>{inr(c.spend)}</td>
-              <td className={tdn}>{num(c.signups)}</td>
-              <td className={tdn}>{cps(c.cps)}</td>
-              <td className={tdn}>{c.ratio === null ? '—' : c.ratio.toFixed(1) + '×'}</td>
-              <td className={tdn}>{pct(c.impressionShare)}</td>
-              <td className={`${tdn} ${(c.lostBudget || 0) >= 0.1 ? 'font-semibold text-amber-800' : ''}`}>{pct(c.lostBudget)}</td>
-              <td className={tdn}>{pct(c.lostRank)}</td>
-              <td className={tdn} title={a.range.hasFtr ? `Spend ${day(a.range.ftrStart)}–${day(a.range.ftrEnd)} ÷ first recharges in those dates credited to this campaign (FTR AM)` : 'Arrives with BigQuery access'}>{a.range.hasFtr ? <>{cps(c.costPerFtr)}<span className="block text-xs text-slate-500">{c.ftr === null ? '' : `${num(c.ftr)} FTR${c.newFtr ? ` · ${num(c.newFtr)} new` : ''}`}</span><UtmBadge c={c} /></> : <span className="text-slate-400">—</span>}</td>
-              <td className={tdn}><Chip cls={VERDICT[c.verdict]}>{c.verdict}</Chip></td>
+    <Card title={`Ad groups in ${open.name}`} sub={`7 days · campaign cost per sign-up ${cps(open.cps)} · judged against the campaign`} right={<Link href={close} className="text-sm text-indigo-700 underline">Close</Link>}>
+      {ags.length ? (
+        <Table head={['Ad group', 'Spend', 'Sign-ups', 'Cost/sign-up', 'Verdict']}>
+          {ags.map((x) => (
+            <tr key={x.name} className="border-b border-slate-100">
+              <td className={td}>{x.name}<span className="block text-xs text-slate-500">{x.why}</span></td>
+              <td className={tdn}>{inr(x.spend)}</td>
+              <td className={tdn}>{num(x.signups)}</td>
+              <td className={tdn}>{cps(x.cps)}</td>
+              <td className={tdn}><Chip cls={AGV[x.verdict]}>{x.verdict}</Chip></td>
             </tr>
           ))}
         </Table>
-      </Card>
-    </>
+      ) : <Empty>No ad group spend this week.</Empty>}
+    </Card>
   );
 }
 
@@ -697,17 +593,18 @@ function Keywords({ a, params, link, all, negs, negNote, labelStatus }: { a: LmA
     proposed[`${nc.campaign}|${nc.adGroup}|${nc.text}|${nc.matchType}`.toLowerCase()] = nc.status === 'applied' ? 'Added' : 'Sent for approval';
   });
   const termRow = (x: LmAnalysis['terms']['wasted'][number], reason: string): NegRow => ({
-    campaign: x.campaign, text: cleanKeyword(x.term), matchType: 'EXACT', cost: x.cost, signups: x.signups, clicks: x.clicks,
+    campaign: x.campaign, text: cleanKeyword(x.term), matchType: 'EXACT', cost: x.cost, signups: x.signups, clicks: x.clicks, tag: x.intent ? INTENT_LABEL[x.intent] || undefined : undefined,
     recentCost: a.range.hasRecent ? x.recentCost : undefined, reason,
     detail: `matched “${x.keyword}” (${x.matchType.toLowerCase()}) in ${x.adGroup}`,
   });
   const k = KW_TABS.find((x) => x.key === params.k) ? (params.k as string) : 'wasted';
+  // (?q= arrives from Competitors › “Block it in Wasted spend”: the list opens filtered to that search.)
   const cap = (n: number) => (all ? n : Math.min(n, 25));
   const T = a.terms, K = a.keywords;
   const D = a.range.termDays;
   const tabCount: Record<string, number> = {
-    wasted: T.wasted.length, words: T.words.length, intent: T.byIntent.length, potential: T.potential.length, winners: T.winners.length,
-    quality: K.notRelevant.length + K.lowQuality.length, dupes: K.duplicates.length, priority: K.priority.length,
+    wasted: T.wasted.length, words: T.words.length, intent: T.byIntent.length,
+    quality: K.notRelevant.length + K.lowQuality.length + K.duplicates.length,
   };
   return (
     <>
@@ -726,7 +623,7 @@ function Keywords({ a, params, link, all, negs, negNote, labelStatus }: { a: LmA
           sub={`Over ${D} days: ${LM_RULES.termMinClicks}+ clicks, at least ${inr(LM_RULES.termMinWaste)} and ${LM_RULES.termWasteRatio}× their campaign’s cost per sign-up, zero sign-ups${a.range.hasRecent ? ', and still spending in the last 30 days' : ''}${T.labelled ? ', and low intent (login, tracking, not a customer)' : ', and not a seller, price or competitor search'}. For login, tracking and not-a-customer searches, sign-ups don’t count (they never recharge), so ₹${LM_RULES.termMinWaste}+ and ${LM_RULES.termMinClicks}+ clicks is enough. Terms already added as negatives are left out. Total ${inr(T.wastedCost)} (about ${inr((T.wastedCost * 7) / D)} a week).`}
           right={T.wasted.length ? <CopyButton label="Copy as [exact] negatives" text={T.wasted.map((x) => `[${x.term}]`).join('\n')} note="Review, then paste into the campaign's negative keywords" /> : null}>
           {T.wasted.length ? (
-            <NegativePicker business="lm" proposed={proposed} cap={all ? 1000 : 25} days={D}
+            <NegativePicker business="lm" proposed={proposed} cap={all ? 1000 : 25} days={D} search initialQuery={params.q || ''}
               rows={T.wasted.filter((x) => searchCamp(x.campaign)).map((x) => termRow(x, !signupsCount(x.intent) ? `${x.intent === 'tracking' ? 'Parcel tracking' : x.intent === 'existing_user' ? 'Login (existing users)' : 'Not a customer'}: ${Math.round(x.signups)} sign-ups that never recharge` : `${/shiprocket|ship rocket/.test(x.term) ? 'Brand search, likely existing users. ' : ''}No sign-ups · campaign ${cps(x.campaignCps)} per sign-up`))} />
           ) : <Empty>No search term crosses the line this month.</Empty>}
         </Card>
@@ -808,55 +705,7 @@ function Keywords({ a, params, link, all, negs, negNote, labelStatus }: { a: LmA
         </>
       )}
 
-      {k === 'potential' && (
-        <Card title="Potential keywords: high-intent searches that aren’t keywords yet"
-          sub={`Seller, price and competitor searches with 5+ clicks in ${D} days (and personal-parcel searches once they bring sign-ups) that aren’t a keyword anywhere in the account. Not converting yet doesn’t make them bad: give the best ones an exact keyword with their own ad group, copy and landing page, then judge them.`}
-          right={T.potential.length ? <CopyButton label="Copy as [exact] keywords" text={T.potential.map((x) => `[${x.term}]`).join('\n')} /> : null}>
-          {!T.labelled ? <p className="mb-3 rounded-md bg-amber-50 p-2 text-sm text-amber-900">Only searches matched by the fixed rules are judged so far. Label the searches with Claude (above) to fill this list.</p> : null}
-          {T.potential.length ? (
-            <>
-              <Table head={['Search term', 'Intent', 'Campaign · ad group', 'Clicks', 'Cost', 'Sign-ups', 'Cost/sign-up']} numFrom={3}>
-                {T.potential.slice(0, cap(T.potential.length)).map((x, i) => (
-                  <tr key={i} className="border-b border-slate-100">
-                    <td className={`${td} font-medium`}>{x.term}<span className="block text-xs font-normal text-slate-500">came in through “{x.keyword}” ({x.matchType.toLowerCase()})</span></td>
-                    <td className={`${td} text-xs`}>{x.intent ? INTENT_LABEL[x.intent] : '—'}</td>
-                    <td className={`${td} text-xs text-slate-600`}>{x.campaign}<br />{x.adGroup}</td>
-                    <td className={tdn}>{num(x.clicks)}</td>
-                    <td className={tdn}>{inr(x.cost)}</td>
-                    <td className={tdn}>{num(x.signups)}</td>
-                    <td className={tdn}>{cps(x.cps)}</td>
-                  </tr>
-                ))}
-              </Table>
-              <More shown={25} total={all ? 0 : T.potential.length} href={link({ k, all: '1' })} />
-            </>
-          ) : <Empty>No high-intent searches missing as keywords.</Empty>}
-        </Card>
-      )}
 
-      {k === 'winners' && (
-        <Card title="Missed winners: converting searches that aren’t keywords yet"
-          sub={`${LM_RULES.winnerMinSignups}+ sign-ups in ${D} days, at or below their campaign’s cost per sign-up, and not a keyword anywhere in the account. Adding them as exact keywords gives you control over bids and copy.`}
-          right={T.winners.length ? <CopyButton label="Copy as [exact] keywords" text={T.winners.map((w) => `[${w.term}]`).join('\n')} /> : null}>
-          {T.winners.length ? (
-            <>
-              <Table head={['Search term', 'Best campaign · ad group', 'Sign-ups', 'Cost', 'Cost/sign-up', 'Campaign cost/sign-up']} numFrom={2}>
-                {T.winners.slice(0, cap(T.winners.length)).map((w) => (
-                  <tr key={w.term} className="border-b border-slate-100">
-                    <td className={`${td} font-medium`}>{w.term}<span className="block text-xs font-normal text-slate-500">came in through “{w.matchedKeyword}”</span></td>
-                    <td className={`${td} text-xs text-slate-600`}>{w.campaign}<br />{w.adGroup}</td>
-                    <td className={tdn}>{num(w.signups)}</td>
-                    <td className={tdn}>{inr(w.cost)}</td>
-                    <td className={`${tdn} font-semibold text-emerald-700`}>{cps(w.cps)}</td>
-                    <td className={tdn}>{cps(w.campaignCps)}</td>
-                  </tr>
-                ))}
-              </Table>
-              <More shown={25} total={all ? 0 : T.winners.length} href={link({ k, all: '1' })} />
-            </>
-          ) : <Empty>No converting searches missing as keywords.</Empty>}
-        </Card>
-      )}
 
       {k === 'quality' && (
         <>
@@ -875,7 +724,7 @@ function Keywords({ a, params, link, all, negs, negNote, labelStatus }: { a: LmA
         </>
       )}
 
-      {k === 'dupes' && (
+      {k === 'quality' && (
         <Card title="The same keyword competing in several campaigns" sub="Same text and match type in more than one campaign, at very different costs per sign-up. Keep it where it’s cheapest and add it as an exact negative in the others. RLSA campaigns are left out (they repeat keywords on purpose).">
           {K.duplicates.length ? (
             <div className="flex flex-col gap-4">
@@ -899,24 +748,6 @@ function Keywords({ a, params, link, all, negs, negNote, labelStatus }: { a: LmA
         </Card>
       )}
 
-      {k === 'priority' && (
-        <Card title="Priority keywords: how often they show" sub="Your 15 biggest keywords by spend. Shown = impression share. Lost to rank means bids or Quality Score are too low; budget losses are on the campaign (see Campaigns).">
-          <Table head={['Keyword', 'Campaign', 'Cost', 'Sign-ups', 'Cost/sign-up', 'QS', 'Shown', 'Lost: rank']} numFrom={2}>
-            {K.priority.map((x, i) => (
-              <tr key={i} className="border-b border-slate-100">
-                <td className={`${td} font-medium`}>{x.keyword} <span className="text-xs text-slate-500">({x.matchType.toLowerCase()})</span></td>
-                <td className={`${td} text-xs text-slate-600`}>{x.campaign}</td>
-                <td className={tdn}>{inr(x.cost)}</td>
-                <td className={tdn}>{num(x.signups)}</td>
-                <td className={tdn}>{cps(x.cps)}</td>
-                <td className={tdn}>{x.qs === null ? '—' : x.qs}</td>
-                <td className={tdn}>{pct(x.impressionShare)}</td>
-                <td className={`${tdn} ${(x.lostRank || 0) >= 0.3 ? 'font-semibold text-amber-800' : ''}`}>{pct(x.lostRank)}</td>
-              </tr>
-            ))}
-          </Table>
-        </Card>
-      )}
       <Card title="Negatives sent for approval" sub="Status from the “STARK apply” script in the LM account. Each one needs a Yes in the “Approvals” tab of the LM sheet before it goes live. Undo proposes removing it again.">
         {negNote ? <p className="text-sm text-amber-800">{negNote}</p> : <NegativesLog initial={negs} />}
       </Card>
@@ -945,164 +776,6 @@ function KwTable({ rows }: { rows: LmAnalysis['keywords']['notRelevant'] }) {
         </tr>
       ))}
     </Table>
-  );
-}
-
-function Copy({ a, link, all }: { a: LmAnalysis; link: (p: Params) => string; all: boolean }) {
-  const C = a.copy;
-  const groups = all ? C.adGroups : C.adGroups.slice(0, 12);
-  const strengthOrder = ['EXCELLENT', 'GOOD', 'AVERAGE', 'POOR', 'PENDING', 'UNKNOWN'];
-  return (
-    <>
-      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-        <Kpi label="Best lines" value={num(C.counts.Best)} tone="border-emerald-300" />
-        <Kpi label="Good lines" value={num(C.counts.Good)} />
-        <Kpi label="Low lines" value={num(C.counts.Low)} tone="border-red-300" />
-        <Kpi label="Too early to rate" value={num(C.counts['Too early'])} sub={`under ${num(LM_RULES.assetMinImpr)} impressions or too few sign-ups yet`} />
-      </div>
-      <p className="text-sm text-slate-600">
-        Google no longer rates single ad lines, so STARK rates each headline and description against the other lines of the same ad group: sign-ups per 1,000 impressions over 30 days.
-        <b> Low</b> = under half the ad group’s rate, <b>Best</b> = 1.5× or more. Replace Low lines with the angle of the Best ones.
-      </p>
-
-      <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border-2 border-indigo-500 bg-indigo-50 p-5">
-        <div className="min-w-0 flex-1 text-sm text-indigo-950">
-          <p className="text-base font-semibold">Replace Low lines: send them for approval</p>
-          <ol className="mt-1 list-decimal pl-5">
-            <li>Open the rewrite page and add LM’s <b>approved offers</b> once (Claude only writes prices and claims from that list).</li>
-            <li>Click <b>Suggest</b> on an ad group (or <b>Suggest for all</b>): Claude writes 2–3 replacements per Low line.</li>
-            <li>Pick one per line and click <b>Send for approval</b>. It goes to the Approvals sheet; nothing changes until someone types Yes.</li>
-          </ol>
-        </div>
-        <Link href="/google-gap/assets?b=lm" className="rounded-md bg-indigo-600 px-5 py-3 text-sm font-semibold text-white hover:bg-indigo-700">Rewrite Low lines with Claude →</Link>
-      </section>
-
-      <Card title="Ad groups with Low lines" sub="Biggest spend first. The Best lines in the same ad group show what works there.">
-        {groups.length ? (
-          <div className="flex flex-col gap-4">
-            {groups.map((g) => (
-              <div key={g.campaign + g.adGroup} className="rounded-lg border border-slate-200 p-3">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <p className="text-sm font-semibold">{g.adGroup} <span className="font-normal text-slate-500">· {g.campaign} · {inr(g.cost)} in 30 days</span></p>
-                  <Link href="/google-gap/assets?b=lm" className="text-xs font-semibold text-indigo-700 underline">Rewrite these with Claude →</Link>
-                </div>
-                <div className="mt-2 grid gap-3 md:grid-cols-2">
-                  <div>
-                    <p className="text-xs font-semibold uppercase text-red-700">Low: replace</p>
-                    <ul className="mt-1 flex flex-col gap-1 text-sm">
-                      {g.low.map((x, i) => (
-                        <li key={i} className="rounded bg-red-50 px-2 py-1">
-                          “{x.text}” <span className="text-xs text-slate-600">· {x.field === 'HEADLINE' ? 'headline' : 'description'} · {num(x.impressions)} impr · {x.ratio === null ? '—' : Math.round(x.ratio * 100) + '% of the ad group rate'}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                  <div>
-                    <p className="text-xs font-semibold uppercase text-emerald-700">Best in this ad group</p>
-                    {g.best.length ? (
-                      <ul className="mt-1 flex flex-col gap-1 text-sm">
-                        {g.best.slice(0, 4).map((x, i) => (
-                          <li key={i} className="rounded bg-emerald-50 px-2 py-1">“{x.text}” <span className="text-xs text-slate-600">· {x.ratio === null ? '' : (x.ratio).toFixed(1) + '× the rate'}</span></li>
-                        ))}
-                      </ul>
-                    ) : <p className="mt-1 text-sm text-slate-500">No line stands out yet.</p>}
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : <Empty>No Low lines this month.</Empty>}
-        <More shown={12} total={all ? 0 : C.adGroups.length} href={link({ all: '1' })} />
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-indigo-50 p-3 text-sm text-indigo-950">
-          <p>Claude writes 2–3 replacements for each Low line, using only LM’s approved offers. Picked ones go to the “Approvals” sheet; nothing changes until someone types Yes.</p>
-          <Link href="/google-gap/assets?b=lm" className="rounded-md bg-indigo-600 px-4 py-2 font-semibold text-white hover:bg-indigo-700">Rewrite Low lines with Claude →</Link>
-        </div>
-      </Card>
-
-      <Card title="Ad strength" sub="Google’s rating of each enabled responsive search ad with impressions (30 days). Poor ads usually have too few or too similar headlines.">
-        <div className="mb-3 flex flex-wrap gap-2">
-          {strengthOrder.filter((s) => C.strength[s]).map((s) => (
-            <Chip key={s} cls={s === 'POOR' ? 'bg-red-100 text-red-800' : s === 'AVERAGE' ? 'bg-amber-100 text-amber-900' : s === 'EXCELLENT' || s === 'GOOD' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-700'}>
-              {s.charAt(0) + s.slice(1).toLowerCase()}: {C.strength[s]}
-            </Chip>
-          ))}
-        </div>
-        {C.weakAds.length ? (
-          <Table head={['Ad group', 'Strength', 'Headlines', 'Descriptions', 'Cost', 'Conversions']} numFrom={2}>
-            {C.weakAds.slice(0, all ? C.weakAds.length : 15).map((x) => (
-              <tr key={x.adId} className="border-b border-slate-100">
-                <td className={`${td} text-xs`}>{x.adGroup}<span className="block text-slate-500">{x.campaign}</span></td>
-                <td className={td}><Chip cls={x.strength === 'POOR' ? 'bg-red-100 text-red-800' : 'bg-amber-100 text-amber-900'}>{x.strength.charAt(0) + x.strength.slice(1).toLowerCase()}</Chip></td>
-                <td className={tdn}>{x.headlines} / 15</td>
-                <td className={tdn}>{x.descriptions} / 4</td>
-                <td className={tdn}>{inr(x.cost)}</td>
-                <td className={tdn}>{num(x.conversions)}</td>
-              </tr>
-            ))}
-          </Table>
-        ) : null}
-      </Card>
-    </>
-  );
-}
-
-function Competitors({ a }: { a: LmAnalysis }) {
-  const C = a.competitors;
-  const auctionCols = ['display_url_domain', 'scope', 'impression_share', 'overlap_rate', 'position_above_rate', 'top_of_page_rate', 'outranking_share'];
-  const fmt = (v: any) => { const x = Number(v); return v === '' || v === undefined ? '—' : isFinite(x) && x <= 1 ? Math.round(x * 100) + '%' : String(v); };
-  return (
-    <>
-      <Card title="How often your ads show: Brand, Non-brand, Competitor (7 days)" sub="Spend-weighted across each group’s search campaigns. Lost to budget = the campaign ran out of money; lost to rank = bids or Quality Score too low.">
-        <Table head={['Group', 'Spend', 'Shown', 'Lost: budget', 'Lost: rank']}>
-          {C.share.map((s) => (
-            <tr key={s.group} className="border-b border-slate-100">
-              <td className={`${td} font-medium`}>{s.group}</td>
-              <td className={tdn}>{inr(s.spend)}</td>
-              <td className={tdn}>{pct(s.impressionShare)}</td>
-              <td className={`${tdn} ${(s.lostBudget || 0) >= 0.1 ? 'font-semibold text-amber-800' : ''}`}>{pct(s.lostBudget)}</td>
-              <td className={tdn}>{pct(s.lostRank)}</td>
-            </tr>
-          ))}
-        </Table>
-        {C.share.some((s) => s.group === 'Brand' && (s.lostBudget || 0) >= 0.1) ? (
-          <p className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">Brand searches are your cheapest sign-ups, yet some don’t show an ad because of budget. Competitors bidding on “shiprocket” get those clicks.</p>
-        ) : null}
-      </Card>
-
-      <Card title="Competitor searches you already pay for" sub={`Search terms (last ${a.range.termDays} days) that name a competitor, across all campaigns. Most run in non-competitor campaigns; their cost per sign-up shows whether a dedicated competitor campaign is worth it.`}>
-        {C.searches.length ? (
-          <Table head={['Competitor', 'Cost', 'Sign-ups', 'Cost/sign-up', 'In competitor campaign', 'In other campaigns']}>
-            {C.searches.map((s) => (
-              <tr key={s.name} className="border-b border-slate-100">
-                <td className={`${td} font-medium capitalize`}>{s.name}<span className="block text-xs font-normal normal-case text-slate-500">{s.campaigns.slice(0, 3).join(', ')}{s.campaigns.length > 3 ? ` +${s.campaigns.length - 3}` : ''}</span></td>
-                <td className={tdn}>{inr(s.cost)}</td>
-                <td className={tdn}>{num(s.signups)}</td>
-                <td className={`${tdn} ${s.cps !== null && a.totals.cps !== null && s.cps <= a.totals.cps * 1.2 ? 'font-semibold text-emerald-700' : ''}`}>{cps(s.cps)}</td>
-                <td className={tdn}>{inr(s.inCompetitorCampaigns)}</td>
-                <td className={tdn}>{inr(s.inOtherCampaigns)}</td>
-              </tr>
-            ))}
-          </Table>
-        ) : <Empty>No competitor-name searches with ₹500+ this month.</Empty>}
-      </Card>
-
-      <Card title="Auction insights" sub={C.auctionWeek ? `Week ending ${day(C.auctionWeek)}, pasted from Google Ads.` : 'Google doesn’t let scripts read auction insights, so they’re pasted in by hand.'}>
-        {C.auctions.length ? (
-          <Table head={['Competitor domain', 'Scope', 'Impression share', 'Overlap', 'Above you', 'Top of page', 'You outrank them']} numFrom={2}>
-            {C.auctions.map((r, i) => (
-              <tr key={i} className="border-b border-slate-100">
-                {auctionCols.map((c, j) => <td key={c} className={j < 2 ? td : tdn}>{j < 2 ? String(r[c] || '') : fmt(r[c])}</td>)}
-              </tr>
-            ))}
-          </Table>
-        ) : (
-          <Empty>
-            Nothing pasted yet. Weekly: Google Ads → Insights and reports → Auction insights → pick Brand, Non-brand or Competitor campaigns, last 7 days → download →
-            paste the rows into the <b>auction_insights_upload</b> tab of “STARK – LM Google Ads” (week_ending = last date, scope = Brand / Non-brand / Competitor). The next run brings it here.
-          </Empty>
-        )}
-      </Card>
-    </>
   );
 }
 

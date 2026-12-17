@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 
 // cost and signups are over `days`; recentCost is the last 30 days (is it still spending?).
-export type NegRow = { campaign: string; adGroup?: string; text: string; matchType: 'EXACT' | 'PHRASE'; cost: number; signups: number; clicks?: number; recentCost?: number; reason: string; detail?: string };
+export type NegRow = { campaign: string; adGroup?: string; text: string; matchType: 'EXACT' | 'PHRASE'; cost: number; signups: number; clicks?: number; recentCost?: number; reason: string; detail?: string; tag?: string };
 
 const inr = (v: number) => '₹' + Math.round(v).toLocaleString('en-IN');
 const fmt = (r: NegRow) => (r.matchType === 'EXACT' ? `[${r.text}]` : `"${r.text}"`);
@@ -12,9 +12,15 @@ const rowKey = (r: NegRow) => `${r.campaign}|${r.adGroup || ''}|${r.text}|${r.ma
 
 // Pick search terms to block, then send them for approval. Nothing changes in Google Ads until someone types Yes
 // in the "Approvals" sheet; the "STARK apply" script then adds them as negatives in that campaign.
-export default function NegativePicker({ business, rows, proposed, cap = 25, days = 90 }: {
-  business: string; rows: NegRow[]; proposed: Record<string, string>; cap?: number; days?: number;
+export default function NegativePicker({ business, rows: allRows, proposed, cap = 25, days = 90, search = false, initialQuery = '' }: {
+  business: string; rows: NegRow[]; proposed: Record<string, string>; cap?: number; days?: number; search?: boolean; initialQuery?: string;
 }) {
+  // Optional search box + intent chips (rows' tag) above the list.
+  const [q, setQ] = useState(initialQuery);
+  const [tag, setTag] = useState('');
+  const tags = Array.from(new Set(allRows.map((r) => r.tag).filter(Boolean))) as string[];
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const rows = allRows.filter((r) => (!tag || r.tag === tag) && words.every((w) => `${r.text} ${r.campaign} ${r.adGroup || ''} ${r.reason} ${r.detail || ''}`.toLowerCase().includes(w)));
   const [picked, setPicked] = useState<Record<string, boolean>>({});
   const [showAll, setShowAll] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -59,9 +65,22 @@ export default function NegativePicker({ business, rows, proposed, cap = 25, day
     }
   }
 
-  if (!rows.length) return null;
+  if (!allRows.length) return null;
+  const chip = (on: boolean) => `min-h-[32px] rounded-full border px-3 text-xs font-semibold ${on ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'}`;
   return (
     <div className="flex flex-col gap-3">
+      {search ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search terms, campaigns…" aria-label="Search terms, campaigns"
+            className="min-h-[38px] min-w-[220px] flex-1 rounded-lg border border-slate-300 bg-white px-3 text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200" />
+          {tags.length ? (
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter by intent">
+              {['', ...tags].map((t) => <button key={t || 'all'} type="button" onClick={() => setTag(t)} aria-pressed={tag === t} className={chip(tag === t)}>{t || 'All'}</button>)}
+            </div>
+          ) : null}
+          <span className="text-xs tabular-nums text-slate-500" aria-live="polite">{rows.length} of {allRows.length}</span>
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2">
         <p className="text-sm text-slate-700"><b>{chosen.length}</b> picked{chosen.length ? ` · ${inr(chosenCost)} in ${days} days (about ${inr((chosenCost * 7) / days)} a week)` : ''}</p>
         <div className="flex flex-wrap gap-2">

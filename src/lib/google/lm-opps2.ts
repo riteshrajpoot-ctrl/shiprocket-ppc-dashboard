@@ -134,24 +134,24 @@ export function payChanges(tabs: Tabs): { list: PayChange[]; has: boolean } {
         else if (d.started) actions.push(d.changes.length ? `${where}: sign-ups jumped from the week of ${fmtDay(d.started)}. Changes made then: ${d.changes.map((c) => `${c.when} ${c.what}${c.by ? ` by ${c.by}` : ''}`).join('; ')}. Undo or review them.` : `${where}: sign-ups jumped from the week of ${fmtDay(d.started)} and no change is recorded in Google Ads around then (history keeps 30 days). Check Google’s auto-applied recommendations and AI Max search-term matching for this campaign.`);
         if (d.junk.length) actions.push(`Add as negatives in ${where.split(' on ')[0]}: ${d.junk.map((j) => `“${j.term}” (${r0(j.signups)} sign-ups)`).join(', ')}. These are existing users or parcel trackers, not new sellers.`);
         const prB = d.suBefore ? d.ftrBefore / d.suBefore : 0, prN = d.suNow ? d.ftrNow / d.suNow : 0;
-        if (d.platform === 'MWEB' && prN < 0.01) actions.push(`Its mobile sign-ups pay ${(prN * 100).toFixed(1)}%${prB ? ` (was ${(prB * 100).toFixed(1)}%)` : ''}: lower the mobile bid adjustment in ${d.campaign}, or switch its goal from sign-ups to first recharge.`);
+        if (d.platform === 'MWEB' && prN < 0.01) actions.push(`Only ${(prN * 100).toFixed(1)}% of its mobile sign-ups reach FTR${prB ? ` (was ${(prB * 100).toFixed(1)}%)` : ''}: lower the mobile bid adjustment in ${d.campaign}, or switch its goal from sign-ups to first recharge.`);
       } else {
-        actions.push(`${where} now brings ${r0(d.ftrNow)} payers in 28 days (was ${r0(d.ftrBefore)}): give it more budget, judged on cost per FTR.`);
+        actions.push(`${where} now brings ${r0(d.ftrNow)} FTR in 28 days (was ${r0(d.ftrBefore)}): give it more budget, judged on cost per FTR.`);
       }
     });
 
     const top = drivers[0];
     let title: string, so: string;
     if (junkGrowth) {
-      title = `${name}: sign-ups ${pct(suC)}, payers ${pct(fC)}`;
-      so = top ? `${top.share >= 0.95 ? 'Nearly all' : `${Math.round(top.share * 100)}%`} of the ${r0(extra)} extra sign-ups come from ${top.campaign} › ${top.adGroup || '—'}${top.keyword ? ` (keyword “${top.keyword}”)` : ''} on ${PF[top.platform] || top.platform}: ${r0(top.suBefore)} → ${r0(top.suNow)} sign-ups, payers only ${r0(top.ftrBefore)} → ${r0(top.ftrNow)}${top.started ? `, since the week of ${fmtDay(top.started)}` : ''}.`
-        : `About ${r0(extra)} extra sign-ups brought ${fN - fB > 0 ? 'only ' + r0(fN - fB) : 'no'} extra payers.`;
+      title = `${name}: sign-ups ${pct(suC)}, FTR ${pct(fC)}`;
+      so = top ? `${top.share >= 0.95 ? 'Nearly all' : `${Math.round(top.share * 100)}%`} of the ${r0(extra)} extra sign-ups come from ${top.campaign} › ${top.adGroup || '—'}${top.keyword ? ` (keyword “${top.keyword}”)` : ''} on ${PF[top.platform] || top.platform}: ${r0(top.suBefore)} → ${r0(top.suNow)} sign-ups, FTR only ${r0(top.ftrBefore)} → ${r0(top.ftrNow)}${top.started ? `, since the week of ${fmtDay(top.started)}` : ''}.`
+        : `About ${r0(extra)} extra sign-ups brought ${fN - fB > 0 ? 'only ' + r0(fN - fB) : 'no'} extra FTR.`;
     } else if (rc > 0) {
-      title = `${name} is paying better`;
-      so = top ? `Payers ${pct(fC)} on ${pct(suC)} sign-ups, mostly from ${top.campaign} › ${top.adGroup || '—'} (${r0(top.ftrBefore)} → ${r0(top.ftrNow)} payers).` : `Payers ${pct(fC)} on ${pct(suC)} sign-ups.`;
+      title = `${name}: more sign-ups reach FTR`;
+      so = top ? `FTR ${pct(fC)} on ${pct(suC)} sign-ups, mostly from ${top.campaign} › ${top.adGroup || '—'} (${r0(top.ftrBefore)} → ${r0(top.ftrNow)} FTR).` : `FTR ${pct(fC)} on ${pct(suC)} sign-ups.`;
     } else {
-      title = `${name}: fewer sign-ups pay`;
-      so = top ? `Pay rate fell from ${(rateB * 100).toFixed(1)}% to ${(rateN * 100).toFixed(1)}%, mostly in ${top.campaign} › ${top.adGroup || '—'}.` : `Pay rate fell from ${(rateB * 100).toFixed(1)}% to ${(rateN * 100).toFixed(1)}%.`;
+      title = `${name}: fewer sign-ups reach FTR`;
+      so = top ? `Sign-up → FTR % fell from ${(rateB * 100).toFixed(1)}% to ${(rateN * 100).toFixed(1)}%, mostly in ${top.campaign} › ${top.adGroup || '—'}.` : `Sign-up → FTR % fell from ${(rateB * 100).toFixed(1)}% to ${(rateN * 100).toFixed(1)}%.`;
     }
     out.push({ key: `change|${dim}|${val}`, title, so, drivers, actions, src: `${dim === 'platform' ? 'Sign-up platform' : 'Team channel label'} · last 28 days vs its own previous 84 days (per 28 days) · ad group = utm_content, keyword = utm_term`,
       rows: [{ label: 'Usual 28 days', su: suB, ftr: fB, rate: rateB }, { label: 'Last 28 days', su: suN, ftr: fN, rate: rateN }], score: Math.abs(rc) * Math.sqrt(fB) });
@@ -197,7 +197,7 @@ export function bestMoves(a: LmAnalysis, gaps: LmGaps | null, changes: PayChange
   if (g) out.push({ key: `move|gap|${g.campaign}|${g.adGroup}`, kind: 'Missing keywords', title: `Add ${g.keywords.length} keyword${g.keywords.length > 1 ? 's' : ''} to ${g.adGroup}`, why: `${g.keywords.map((k) => `“${k.keyword}”`).join(', ')} in ${g.campaign}. ${g.evidence}.`, impact: `Est. ${inr(Math.min(...g.keywords.map((k) => k.estCpf)))} per FTR${gaps!.nbAvg ? ` vs Non-brand avg ${inr(gaps!.nbAvg)}` : ''}`, cta: 'See the keywords', href: '#gaps' });
   // c) the biggest change in who pays
   const c0 = changes[0];
-  if (c0) out.push({ key: `move|${c0.key}`, kind: 'What changed', title: c0.title, why: c0.so, impact: c0.drivers[0] ? `Check ${c0.drivers[0].campaign} › ${c0.drivers[0].adGroup || '—'}${c0.drivers[0].platform === 'MWEB' ? ' (mobile)' : ''}${c0.drivers[0].started ? ` since ${fmtDay(c0.drivers[0].started)}` : ''}` : `Pay rate ${(c0.rows[0].rate * 100).toFixed(1)}% → ${(c0.rows[1].rate * 100).toFixed(1)}%`, cta: 'See where it comes from', href: '#changes' });
+  if (c0) out.push({ key: `move|${c0.key}`, kind: 'What changed', title: c0.title, why: c0.so, impact: c0.drivers[0] ? `Check ${c0.drivers[0].campaign} › ${c0.drivers[0].adGroup || '—'}${c0.drivers[0].platform === 'MWEB' ? ' (mobile)' : ''}${c0.drivers[0].started ? ` since ${fmtDay(c0.drivers[0].started)}` : ''}` : `Sign-up → FTR ${(c0.rows[0].rate * 100).toFixed(1)}% → ${(c0.rows[1].rate * 100).toFixed(1)}%`, cta: 'See where it comes from', href: '#changes' });
   // d) the cheapest state per first recharge
   const st = locs.rows.filter((r) => r.move === 'raise').sort((p, q) => (p.costPerFtr || 0) - (q.costPerFtr || 0))[0];
   if (st && locs.avgCpf) out.push({ key: `move|geo|${st.state}`, kind: 'Location', title: `Raise bids in ${st.state} by 10%`, why: `${r0(st.ftr)} first recharges at ${inr(st.costPerFtr!)} each, vs ${inr(locs.avgCpf)} across the top 15 states.`, impact: 'Location bid adjustment +10% · check after 2 weeks', cta: 'See locations', href: '#locations' });
