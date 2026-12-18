@@ -17,6 +17,8 @@ import { analyzeOpps, type LmOpps } from '../../lib/google/lm-opps';
 import { analyzeGaps, type LmGaps } from '../../lib/google/lm-gaps';
 import { marketDemand, payChanges, locations, bestMoves } from '../../lib/google/lm-opps2';
 import LmOppsView from './lm-opps-view';
+import { listKeywordAdds } from '../../lib/stark/keyword-adds';
+import { kwKey } from '../../lib/google/lm-gaps';
 import { OverviewV2, CampaignsTable, CopyV2, CompetitorsV2, TrackingTop, topActions } from './lm-sections';
 import { analyzeCharts } from '../../lib/google/lm-charts';
 import { competitorSearches } from '../../lib/google/lm-comp';
@@ -211,6 +213,16 @@ export default async function LmGoogleView({ business, searchParams }: { busines
   if (section === 'keywords' || section === 'competitors') {
     try { negs = await listNegatives('lm'); } catch (e) { negNote = (e as Error).message; }
   }
+  // Keywords already sent from Opportunities → Missing keywords (shown as Sent / In the sheet / Added).
+  const kwProposed: Record<string, 'sent' | 'sheet' | 'applied'> = {};
+  if (section === 'opportunities') {
+    try {
+      (await listKeywordAdds('lm')).forEach((k) => {
+        if (['rejected', 'skipped', 'error'].indexOf(k.status) >= 0) return;
+        kwProposed[kwKey(k.campaign, k.adGroup, k.keyword)] = k.status === 'applied' ? 'applied' : k.status === 'awaiting' ? 'sheet' : 'sent';
+      });
+    } catch { /* the table still works without status */ }
+  }
   let urlFixes: UrlFix[] = [];
   let urlNote = '';
   if (section === 'tracking') {
@@ -308,7 +320,7 @@ export default async function LmGoogleView({ business, searchParams }: { busines
             {section === 'keywords' && <Keywords a={a} params={searchParams} link={link} all={all} negs={negs} negNote={negNote} labelStatus={data.labelStatus} />}
             {section === 'copy' && <CopyV2 a={a} assets={data.assets || []} />}
             {section === 'competitors' && <CompetitorsV2 a={a} cs={data.compSearch || null} proposed={proposedNeg} ads={<CompetitorsInner comp={comp} hidden={hidden} part="cards" />} ideas={<CompetitorsInner comp={comp} hidden={hidden} part="ideas" />} />}
-            {section === 'opportunities' && opps && <LmOppsView moves={[]} gaps={gapsShown} demand={o2 ? o2.demand : []} demandFetched={o2 ? o2.demandFetched : null} changes={changesShown} hasChanges={!!o2 && o2.changes.has} locs={locsShown} hidden={hidden} competitors={null} />}
+            {section === 'opportunities' && opps && <LmOppsView moves={[]} gaps={gapsShown} demand={o2 ? o2.demand : []} demandFetched={o2 ? o2.demandFetched : null} changes={changesShown} hasChanges={!!o2 && o2.changes.has} locs={locsShown} hidden={hidden} competitors={null} kwProposed={kwProposed} />}
             {section === 'utm' && data.utm && (
               <Card title="UTM builder" sub="Make the tracking link for a new campaign. It uses the same source and medium values as the existing data, names the campaign the way the account does, and adds utm_term={keyword} for Search, so sign-ups and first recharges are credited to the right campaign and keyword from day one.">
                 <UtmBuilder business="lm" campaigns={data.utm.campaigns} pages={data.utm.pages} log={data.utm.log} />

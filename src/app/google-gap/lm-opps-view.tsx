@@ -3,6 +3,7 @@
 // → 6 · top 15 locations → 7 · competitors → hidden ideas.
 import Link from 'next/link';
 import CopyButton from '../../components/copy-button';
+import GapKeywordTable from '../../components/gap-keyword-table';
 import { NotApplicable, HiddenList, type HiddenItem } from '../../components/not-applicable';
 import type { LmGaps } from '../../lib/google/lm-gaps';
 import type { DemandTheme, PayChange, LocRow, Move } from '../../lib/google/lm-opps2';
@@ -43,9 +44,9 @@ const MOVE: Record<LocRow['move'], { label: string; cls: string }> = {
   raise: { label: 'Raise bid +10%', cls: 'bg-emerald-100 text-emerald-800' }, lower: { label: 'Lower bid −10%', cls: 'bg-red-100 text-red-800' }, keep: { label: 'Keep', cls: 'bg-slate-100 text-slate-600' },
 };
 
-export default function LmOppsView({ moves, gaps, demand, demandFetched, changes, hasChanges, locs, hidden, competitors }: {
+export default function LmOppsView({ moves, gaps, demand, demandFetched, changes, hasChanges, locs, hidden, competitors, kwProposed }: {
   moves: Move[]; gaps: LmGaps | null; demand: DemandTheme[]; demandFetched: string | null; changes: PayChange[]; hasChanges: boolean;
-  locs: { rows: LocRow[]; avgCpf: number | null; appFree: boolean }; hidden: HiddenItem[]; competitors: React.ReactNode | null;
+  locs: { rows: LocRow[]; avgCpf: number | null; appFree: boolean }; hidden: HiddenItem[]; competitors: React.ReactNode | null; kwProposed?: Record<string, 'sent' | 'sheet' | 'applied'>;
 }) {
   return (
     <div className="flex flex-col gap-6">
@@ -86,39 +87,7 @@ export default function LmOppsView({ moves, gaps, demand, demandFetched, changes
       <Block id="gaps" n={1} title="Missing keywords in your ad groups"
         sub={<>Each keyword only joins a campaign of its own theme (a courier keyword only a Courier campaign). <b>Your search term</b> = already brought sign-ups through another keyword’s match; <b>Keyword Planner</b> = a search you never showed for. Shown only when the estimated cost per FTR is at or below the Non-brand average{gaps && gaps.nbAvg ? ` (${inr(gaps.nbAvg)})` : ''}. Action: add as exact keywords; the ad group’s ads already fit.</>}>
         {gaps && gaps.rows.length ? (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[720px] table-fixed border-collapse text-sm">
-              <thead><tr className="text-left text-[11px] uppercase tracking-wide text-slate-500">
-                <th className="w-[23%] border-b border-slate-200 p-2">Campaign › ad group</th><th className="w-[43%] border-b border-slate-200 p-2">Add as exact keywords</th><th className="w-[22%] border-b border-slate-200 p-2">Evidence</th><th className="w-[12%] border-b border-slate-200 p-2 text-right">Est. cost / FTR</th>
-              </tr></thead>
-              <tbody>
-                {gaps.rows.map((r) => (
-                  <tr key={r.campaign + r.adGroup} className="align-top">
-                    <td className="border-b border-slate-100 p-2.5"><p className="font-semibold [overflow-wrap:anywhere]">{r.campaign}</p><p className="text-xs text-slate-500">› {r.adGroup}{r.closeTo ? ` (e.g. “${r.closeTo}”)` : ''}</p><div className="mt-2"><CopyButton text={r.keywords.map((k) => `[${k.keyword}]`).join('\n')} label="Copy as exact" /></div></td>
-                    <td className="border-b border-slate-100 p-2.5">
-                      <div className="flex flex-col gap-2">
-                        {r.keywords.map((k) => (
-                          <div key={k.keyword}>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="rounded-lg bg-indigo-50 px-2 py-1 font-semibold text-indigo-900">{k.keyword}</span>
-                              <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${k.source === 'term' ? 'bg-emerald-100 text-emerald-800' : 'bg-sky-100 text-sky-900'}`}>{k.source === 'term' ? 'YOUR SEARCH TERM' : 'KEYWORD PLANNER'}</span>
-                              <NotApplicable business="lm" kind="keyword" itemKey={k.keyword} label={k.keyword} small />
-                            </div>
-                            <p className="mt-0.5 text-xs tabular-nums text-indigo-700">
-                              {k.source === 'term' ? <>{num(k.termSignups || 0)} sign-ups in {gaps.termDays} days ({inr(k.termCost || 0)}) via “{k.matchedVia}”</>
-                                : <>{num(k.avg)}/mo{k.growth !== null ? <> · <b className={tone(k.growth)}>{pct(k.growth)}</b> {k.growthBasis === 'year' ? 'vs last year' : 'vs 3 months before'}</> : null} · bid {k.lowBid ? inr(k.lowBid) : '?'}–{k.highBid ? inr(k.highBid) : '?'}</>}
-                            </p>
-                          </div>
-                        ))}
-                      </div>
-                    </td>
-                    <td className="border-b border-slate-100 p-2.5 text-xs leading-relaxed text-slate-700">{r.evidence}</td>
-                    <td className="border-b border-slate-100 p-2.5 text-right font-bold tabular-nums text-emerald-700">{r.keywords.length > 1 ? `${inr(Math.min(...r.keywords.map((k) => k.estCpf)))}–${inr(Math.max(...r.keywords.map((k) => k.estCpf)))}` : inr(r.keywords[0].estCpf)}{gaps.nbAvg ? <span className="block text-[11px] font-medium text-slate-500">NB avg {inr(gaps.nbAvg)}</span> : null}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <GapKeywordTable gaps={gaps} proposed={kwProposed || {}} />
         ) : <Waiting>{gaps ? gaps.note : 'Waiting for the weekly Keyword Planner run.'}</Waiting>}
         {gaps && gaps.notWorth.length ? <p className="mt-2 text-xs text-slate-500"><b>Checked, not worth it</b> (above the Non-brand average): {gaps.notWorth.map((k) => `${k.keyword} (${inr(k.estCpf)})`).join(' · ')}</p> : null}
       </Block>

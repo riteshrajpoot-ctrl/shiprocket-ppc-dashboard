@@ -10,6 +10,8 @@ type Tabs = Record<string, any[]>;
 export type GapKw = { keyword: string; source: 'planner' | 'term'; termSignups?: number; termCost?: number; matchedVia?: string; variants: number; avg: number; growth: number | null; growthBasis: 'year' | '3m' | null; lowBid: number | null; highBid: number | null; estCpc: number; estCpf: number };
 export type GapRow = { campaign: string; adGroup: string; keywords: GapKw[]; payRate: number | null; campCpf: number; closeTo: string; evidence: string };
 export type NewCampaign = { name: string; keywords: { keyword: string; avg: number; growth: number | null }[]; searches: number };
+// Same key in the page and in the server (keywords already sent for approval).
+export const kwKey = (campaign: string, adGroup: string, keyword: string) => `${campaign}|${adGroup}|${keyword}`.toLowerCase();
 export type LmGaps = { termDays: number; rows: GapRow[]; newCampaigns: NewCampaign[]; notWorth: GapKw[]; nbAvg: number | null; fetchedAt: string | null; considered: number; note: string };
 
 const s = (v: any) => (v === null || v === undefined ? '' : String(v));

@@ -27,7 +27,9 @@ export function demandTheme(term: string): string | null {
   if (/\b(cod|cash on delivery)\b/.test(x)) return 'COD shipping';
   if (/(amazon|flipkart|meesho|shopify|seller|ecommerce|e commerce|\becom\b|d2c|online (store|business))/.test(x)) return 'Ecommerce / D2C shipping';
   if (/(\bb2b\b|bulk|business|wholesale)/.test(x)) return 'B2B & bulk';
-  if (/(same day|next day|one day|1 day|24 hour|overnight|express|urgent|fast)/.test(x)) return 'Same / next day';
+  // Same / next day: only courier/shipping searches ("express courier service"), not shoppers ("express delivery",
+  // "fastest delivery online", "prime same day delivery"). Ritesh, 18 Dec: no broad terms outside our industry.
+  if (/(same day|next day|one day|1 day|24 hour|overnight|express|urgent|fast)/.test(x)) return /(courier|shipping|shipment|parcel|logistic)/.test(x) && !/(prime|curtain|online shopping|order online)/.test(x) ? 'Same / next day' : null;
   if (/(charges?|rates?|price|prices|cost|cheap|cheapest|calculator|per kg|tariff)/.test(x)) return 'Courier rates';
   if (/(courier|parcel|shipping|delivery|logistic)/.test(x)) return 'Courier & parcel (general)';
   return null;
