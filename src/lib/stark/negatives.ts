@@ -2,6 +2,7 @@
 // Same rule as ad copy: STARK only proposes. The script copies proposals into the sheet tab "Approvals"; a negative
 // is added (or removed, for an undo) only after someone types Yes there. Results come back here.
 import { neon } from '@neondatabase/serverless';
+import { unstable_noStore as noStore } from 'next/cache';
 import type { BusinessKey } from './businesses';
 import type { ChangeStatus } from './changes';
 
@@ -16,7 +17,9 @@ export type NegativeInput = { campaign: string; adGroup?: string; text: string; 
 
 function db() {
   if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is missing in Vercel');
-  return neon(process.env.DATABASE_URL);
+  // Status reads must be live: never let Next's data cache keep an old answer (sent items went missing).
+  noStore();
+  return neon(process.env.DATABASE_URL, { fetchOptions: { cache: 'no-store' } });
 }
 let ready = false;
 async function ensure(sql: any) {

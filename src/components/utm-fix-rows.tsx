@@ -38,7 +38,7 @@ export default function UtmFixRows({ business, rows, proposed }: { business: str
     <div className="mt-2 flex flex-col gap-2">
       {fixable.length > 1 ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-200 bg-emerald-50 p-2">
-          <p className="text-sm text-emerald-900">Send all {fixable.length} fixes to the Approvals sheet. Each row there shows the current UTMs and the new ones; nothing changes until someone types Yes.</p>
+          <p className="text-sm text-emerald-900">Send all {fixable.length} fixes to the approval sheet ({business === 'lm' ? 'tab “UTM & final URL changes”' : 'tab “Approvals”'}). Each row there shows the current UTMs and the new ones; nothing changes until someone types Yes.</p>
           <button type="button" disabled={busy === 'all'} onClick={() => send(fixable.map((r) => r.fix as Fix), 'all')} className="min-h-[36px] rounded-md bg-emerald-600 px-3 text-sm font-semibold text-white disabled:opacity-50">{busy === 'all' ? 'Sending…' : `Fix all ${fixable.length}`}</button>
         </div>
       ) : null}

@@ -2,11 +2,13 @@ import { NextResponse } from 'next/server';
 import { businessByKey } from '../../../../lib/stark/businesses';
 import { getIntelligence } from '../../../../lib/competitors';
 import { getUsps } from '../../../../lib/competitors/usp';
-import { generateCompIdeas, getCompIdeas, recentHighlights, saveCompIdeas, type OurContext } from '../../../../lib/competitors/lm-highlights';
+import { NO_BID, generateCompIdeas, getCompIdeas, recentHighlights, saveCompIdeas, type OurContext } from '../../../../lib/competitors/lm-highlights';
 import { listOffers } from '../../../../lib/stark/offers';
 import { getGoogleSnapshot } from '../../../../lib/google';
 import { analyzeLm, LM_SIGNUP_ACTION } from '../../../../lib/google/lm';
 import { analyzeOpps } from '../../../../lib/google/lm-opps';
+import { competitorSearches } from '../../../../lib/google/lm-comp';
+import { BUSINESSES } from '../../../../lib/stark/businesses';
 import { getKeywordTrends } from '../../../../lib/stark/keyword-trends';
 
 export const dynamic = 'force-dynamic';
@@ -41,11 +43,19 @@ export async function POST(req: Request) {
     if (snap) {
       const a = analyzeLm(snap.tabs, LM_SIGNUP_ACTION);
       ctx.auctions = a.competitors.auctions.slice(0, 10).map((r: any) => ({ domain: str(r.display_url_domain), impressionShare: str(r.impression_share), overlap: str(r.overlap_rate), aboveUs: str(r.position_above_rate), weOutrank: str(r.outranking_share) }));
-      ctx.competitorSearches = a.competitors.searches.slice(0, 8).map((c) => ({ name: c.name, cost: Math.round(c.cost), signups: Math.round(c.signups), cps: c.cps === null ? null : Math.round(c.cps) }));
+      // What STARK already says about each rival's searches (judged on FTR), so ideas don't contradict it.
+      const says: Record<string, string[]> = {};
+      try {
+        competitorSearches(snap.tabs, a, BUSINESSES.lm.competitors, a.range.termDays).rows.forEach((r) => {
+          const l = says[r.rival.toLowerCase()] || (says[r.rival.toLowerCase()] = []);
+          if (l.length < 4) l.push(`${r.term}: ${r.action} (₹${Math.round(r.cost)} in ${a.range.termDays} days, ${Math.round(r.signups)} sign-ups)`);
+        });
+      } catch {}
+      ctx.competitorSearches = a.competitors.searches.slice(0, 8).map((c) => ({ name: c.name, cost: Math.round(c.cost), signups: Math.round(c.signups), cps: c.cps === null ? null : Math.round(c.cps), starkSays: says[c.name.toLowerCase()] || [] }));
       ctx.ftr = { costPerFtr: a.totals.costPerFtr === null ? null : Math.round(a.totals.costPerFtr), ftrRate: a.totals.ftrRate };
       try {
         const o = analyzeOpps(snap.tabs, a, await getKeywordTrends(b));
-        ctx.competitorKeywords = o.market.competitors.slice(0, 10).map((k) => ({ keyword: k.keyword, avgMonthly: k.avg, growth: k.growth === null ? null : Math.round(k.growth * 100) / 100, bidRange: k.lowBid || k.highBid ? `₹${k.lowBid || '?'}–₹${k.highBid || '?'}` : '' }));
+        ctx.competitorKeywords = o.market.competitors.filter((k) => !NO_BID.test(k.keyword)).slice(0, 10).map((k) => ({ keyword: k.keyword, avgMonthly: k.avg, growth: k.growth === null ? null : Math.round(k.growth * 100) / 100, bidRange: k.lowBid || k.highBid ? `₹${k.lowBid || '?'}–₹${k.highBid || '?'}` : '' }));
       } catch {}
     }
     const result = await generateCompIdeas(b, highlights, usps, ctx, intel.generatedAt);

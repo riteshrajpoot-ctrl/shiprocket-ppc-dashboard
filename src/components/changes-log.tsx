@@ -44,7 +44,7 @@ export default function ChangesLog({ initial }: { initial: Change[] }) {
       <div>
         <h2 className="text-lg font-semibold">Change log</h2>
         <p className="text-sm text-slate-600">
-          STARK only proposes changes. The “STARK apply” script copies them into the sheet tab “Approvals”; a change goes live only after someone types
+          STARK only proposes changes. The “STARK apply” script copies them into the approval sheet (LM: its own tab per change type); a change goes live only after someone types
           <b> Yes</b> in its Approve cell (or <b>No</b> to reject it).
         </p>
       </div>

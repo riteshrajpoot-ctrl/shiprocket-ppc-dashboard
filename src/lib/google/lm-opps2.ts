@@ -15,10 +15,14 @@ const pct = (v: number) => `${v >= 0 ? '+' : '−'}${Math.abs(Math.round(v * 100
 // ---------- 2 · market demand by theme ----------
 export type DemandTheme = { theme: string; searches: number; months: number[]; m3: number | null; yoy: number | null; share: number | null; shareBefore: number | null; flag: 'up-share-down' | 'up' | 'down' | 'steady' };
 const JUNK = /(track|\bjob|salary|login|customer care|number|status|vacanc|franchise|career|apk|download|near ?me|nearest)/;
-const RIVAL = /(dtdc|blue ?dart|delhivery|e ?kart|india ?post|indiapost|\bdhl\b|fedex|xpress ?bees|ecom ?ex|porter|shadowfax|trackon|professional|speed ?post|safexpress|\bgati\b|wefast|we fast|borzo|dunzo|rapido|ship ?rocket|shprkt|nimbus|shipway|aramex|\ba ?1\b)/;
+const RIVAL = /(\ba ?1\b|dtdc|blue ?dart|delhivery|e ?kart|india ?post|indiapost|\bdhl\b|fedex|xpress ?bees|e ?com ?ex|porter|shadowfax|trackon|professional|speed ?post|safexpress|\bgati\b|\btci\b|\bvrl\b|wefast|we fast|v ?fast|borzo|dunzo|rapido|ship ?rocket|shprkt|nimbus|shipway|pickrr|ithink|aramex|overnite|first flight|ondot|shipyaari|zepto|blinkit|swiggy)/;
+// Not a seller shipping their orders: shoppers waiting for a delivery, people starting a courier/dropshipping business,
+// personal parcels, and city searches (same-day within a city = hyperlocal, Shiprocket Quick's market).
+const NOT_SELLER = /(clothes|shopping|shop online|online order|grocery|food|medicine|cake|flower|gift|dropship|business plan|start(ing)? a|how to start|open a|courier business|couriers business|courier service business|delivery service business|parcel delivery business|personal|\bhome\b|packers|movers|bike|\bcar\b)/;
+const CITY = /(bangalore|bengaluru|chennai|pune|jaipur|noida|delhi|\bncr\b|mumbai|hyderabad|kolkata|ahmedabad|surat|gurgaon|gurugram|lucknow|indore|chandigarh)/;
 export function demandTheme(term: string): string | null {
   const x = low(term);
-  if (JUNK.test(x) || RIVAL.test(x)) return null;
+  if (JUNK.test(x) || RIVAL.test(x) || NOT_SELLER.test(x) || CITY.test(x)) return null;
   if (/(cargo|freight|international|abroad|overseas|export|truck|\bftl\b|\bptl\b)/.test(x)) return null;   // other accounts
   if (/\b(cod|cash on delivery)\b/.test(x)) return 'COD shipping';
   if (/(amazon|flipkart|meesho|shopify|seller|ecommerce|e commerce|\becom\b|d2c|online (store|business))/.test(x)) return 'Ecommerce / D2C shipping';

@@ -126,7 +126,7 @@ export default function RewritePanel({ business, groups, saved, offerNames, hasO
       const res = await fetch('/api/stark/changes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ b: business, by, changes: pickedRows() }) });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Could not queue the changes');
-      setApplyMsg(`${json.length} change${json.length === 1 ? '' : 's'} proposed. At its next run (hourly, or click Run in Google Ads) the “STARK apply” script adds them to the sheet tab “Approvals”. Type Yes in the Approve column to apply each one.`);
+      setApplyMsg(`${json.length} change${json.length === 1 ? '' : 's'} proposed. At its next run (hourly, or click Run in Google Ads) the “STARK apply” script adds them to the sheet tab “${business === 'lm' ? 'Ad copy changes' : 'Approvals'}”. Type Yes in the Approve column to apply each one.`);
       setConfirming(false);
       setPicks({});
       router.refresh();
@@ -186,7 +186,7 @@ export default function RewritePanel({ business, groups, saved, offerNames, hasO
               </tbody>
             </table>
           </div>
-          <p className="text-xs text-slate-600">Nothing changes in Google Ads yet. The “STARK apply” script copies these into the sheet tab “Approvals” (old and new text). Each one is applied only after someone types Yes in its Approve cell; No rejects it.</p>
+          <p className="text-xs text-slate-600">Nothing changes in Google Ads yet. The “STARK apply” script copies these into the sheet tab “{business === 'lm' ? 'Ad copy changes' : 'Approvals'}” (old and new text). Each one is applied only after someone types Yes in its Approve cell; No rejects it.</p>
           {applyErr && <p className="text-sm text-red-700">{applyErr}</p>}
           <div className="flex gap-2">
             <button type="button" disabled={applying} onClick={applyToGoogle} className="min-h-[38px] rounded-md bg-emerald-600 px-4 text-sm font-semibold text-white disabled:opacity-50">{applying ? 'Sending…' : 'Yes, send for approval'}</button>

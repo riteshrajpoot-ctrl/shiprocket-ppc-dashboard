@@ -245,13 +245,15 @@ export function auctionScopes(rows: Record<string, any>[], week: string) {
 const ACTION_CLS: Record<string, string> = { Block: 'bg-red-100 text-red-800', Move: 'bg-violet-100 text-violet-800', Improve: 'bg-indigo-100 text-indigo-800', 'Lower bid': 'bg-amber-100 text-amber-900', Keep: 'bg-emerald-100 text-emerald-800' };
 const ACTION_LABEL: Record<string, string> = { Block: 'Block this search', Move: 'Move to Competitors campaign', Improve: 'Keep · fix ad & page', 'Lower bid': 'Lower bid', Keep: 'Keep' };
 
-export function CompetitorsV2({ a, cs, proposed, ads }: { a: LmAnalysis; cs: CompSearches | null; proposed: Record<string, string>; ads: React.ReactNode }) {
+export function CompetitorsV2({ a, cs, proposed, ads, ideas }: { a: LmAnalysis; cs: CompSearches | null; proposed: Record<string, string>; ads: React.ReactNode; ideas: React.ReactNode }) {
   const C = a.competitors;
   const scopes = auctionScopes(C.auctions as any, C.auctionWeek);
   const blockRows: NegRow[] = cs ? cs.rows.filter((x) => x.action === 'Block').map((x) => ({ campaign: x.campaign, adGroup: x.adGroup, text: x.term, matchType: 'EXACT', cost: x.cost, signups: x.signups, clicks: x.clicks, reason: x.why, detail: `matched [${x.keyword}] ${x.matchType.toLowerCase()}`, tag: x.leak ? 'Leak' : 'Wrong intent' })) : [];
   const nonBrand = C.share.find((s) => s.group === 'Non-brand');
   return (
     <div className="flex flex-col gap-6">
+      <Block title="What rivals are saying now" sub="New ads this tracker week from the Meta Ad Library and Google Ads Transparency Center (incl. YouTube): their offers, their USPs, and how we answer. Rivals with the most new ads first.">{ads}</Block>
+      <Block title="Ideas for us" sub="Each idea answers a real ad (H…) or USP (U…) above. Rules: never bid on tracking, login, customer care, franchise or job searches; budget and bid ideas need our own FTR data, and brand or event ads are never a reason to change bids.">{ideas}</Block>
       <Block title="How often your ads show · 7 days" right={<span className="flex gap-3 text-xs"><span className="flex items-center gap-1.5"><span className="h-3 w-3 rounded-sm bg-indigo-600" />Shown</span><span className="flex items-center gap-1.5"><span className="h-3 w-3 rounded-sm bg-orange-500" />Lost to budget</span><span className="flex items-center gap-1.5"><span className="h-3 w-3 rounded-sm bg-slate-300" />Lost to rank</span></span>}>
         {C.share.length ? (
           <div className="flex flex-col gap-3">
@@ -288,7 +290,7 @@ export function CompetitorsV2({ a, cs, proposed, ads }: { a: LmAnalysis; cs: Com
             <div className="mb-3"><FilterBox target="comp-searches" placeholder="Search rival or search term…" chips={['Leak', ...cs.rivals]} /></div>
             <div className="overflow-x-auto">
               <table className="w-full min-w-[760px] table-fixed border-collapse text-sm tabular-nums">
-                <thead><tr className="border-b border-slate-200 text-left text-[11px] uppercase tracking-wide text-slate-500"><th scope="col" className="w-[15%] p-2">Search</th><th scope="col" className="w-[24%] p-2">Matched in · via keyword</th><th scope="col" className="w-[9%] p-2 text-right">Spend</th><th scope="col" className="w-[8%] p-2 text-right">Sign-ups</th><th scope="col" className="w-[8%] p-2 text-right">Kw FTR</th><th scope="col" className="w-[36%] p-2">STARK says</th></tr></thead>
+                <thead><tr className="border-b border-slate-200 text-left text-[11px] uppercase tracking-wide text-slate-500"><th scope="col" className="w-[15%] p-2">Search</th><th scope="col" className="w-[24%] p-2">Matched in · via keyword</th><th scope="col" className="w-[9%] p-2 text-right">Spend</th><th scope="col" className="w-[8%] p-2 text-right">Sign-ups</th><th scope="col" className="w-[8%] p-2 text-right" title="FTR of the matched keyword across all its searches (utm_term is the keyword, not the search)">Keyword FTR</th><th scope="col" className="w-[36%] p-2">STARK says</th></tr></thead>
                 <tbody>
                   {cs.rows.map((x) => (
                     <tr key={x.campaign + x.adGroup + x.term} data-row data-tag={`${x.rival}${x.leak ? '|Leak' : ''}`} className="border-b border-slate-100">
@@ -296,7 +298,7 @@ export function CompetitorsV2({ a, cs, proposed, ads }: { a: LmAnalysis; cs: Com
                       <td className="p-2 align-top text-xs [overflow-wrap:anywhere]"><b>{x.campaign}</b> › {x.adGroup}<span className="block text-slate-500">via [{x.keyword}] {x.matchType.toLowerCase()}</span>{x.leak ? <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-extrabold ${x.action === 'Block' ? 'bg-red-100 text-red-800' : 'bg-violet-100 text-violet-800'}`}>{x.action === 'Block' ? 'LEAK · covered by your Competitors campaign' : 'NOT IN YOUR COMPETITORS CAMPAIGN'}</span> : null}</td>
                       <td className="p-2 text-right align-top">{inr(x.cost)}</td>
                       <td className="p-2 text-right align-top">{num(x.signups)}</td>
-                      <td className="p-2 text-right align-top font-bold">{x.kwSignups ? `${num(x.kwFtr)} / ${num(x.kwSignups)}` : '—'}</td>
+                      <td className="p-2 text-right align-top">{x.kwSignups ? <><b>{(100 * x.kwFtr / x.kwSignups).toFixed(1)}%</b><span className="block text-[11px] text-slate-500">{num(x.kwFtr)} FTR of {num(x.kwSignups)} sign-ups on [{x.keyword}]</span></> : '—'}</td>
                       <td className="p-2 align-top">
                         <span className={`rounded-full px-2 py-0.5 text-xs font-extrabold ${ACTION_CLS[x.action]}`}>{ACTION_LABEL[x.action]}</span>
                         <span className="mt-1 block text-xs font-semibold text-slate-800 [overflow-wrap:anywhere]">{x.where}</span>
@@ -319,20 +321,21 @@ export function CompetitorsV2({ a, cs, proposed, ads }: { a: LmAnalysis; cs: Com
       </Block>
 
       {a.keywords.priority.length ? (
-        <Block title="Priority keywords: how often they show" id="prio" sub="Your biggest keywords by spend: impression share and what they lose to rank.">
+        <Block title="Non-brand keywords losing searches to rank" id="prio" sub="Non-brand keywords with ₹3,000+ in 30 days that lose 25%+ of their searches to rank, biggest loss first. Brand keywords are left out: they already win high-intent searches. Each row says the one fix to make.">
           <div className="mb-3"><FilterBox target="prio" placeholder="Search keywords…" /></div>
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[720px] border-collapse text-sm tabular-nums">
-              <thead><tr className="border-b border-slate-200 text-left text-[11px] uppercase tracking-wide text-slate-500"><th scope="col" className="p-2">Keyword</th><th scope="col" className="p-2">Campaign › ad group</th><th scope="col" className="p-2 text-right">Spend</th><th scope="col" className="p-2 text-right">Shown</th><th scope="col" className="p-2 text-right">Lost: rank</th><th scope="col" className="p-2 text-right">QS</th></tr></thead>
+            <table className="w-full min-w-[820px] table-fixed border-collapse text-sm tabular-nums">
+              <thead><tr className="border-b border-slate-200 text-left text-[11px] uppercase tracking-wide text-slate-500"><th scope="col" className="w-[17%] p-2">Keyword</th><th scope="col" className="w-[22%] p-2">Campaign › ad group</th><th scope="col" className="w-[9%] p-2 text-right">Spend</th><th scope="col" className="w-[8%] p-2 text-right">Shown</th><th scope="col" className="w-[8%] p-2 text-right">Lost: rank</th><th scope="col" className="w-[5%] p-2 text-right">QS</th><th scope="col" className="w-[31%] p-2">Fix</th></tr></thead>
               <tbody>
-                {a.keywords.priority.slice(0, 40).map((k) => (
-                  <tr key={k.campaign + k.adGroup + k.keyword + k.matchType} data-row className="border-b border-slate-100">
-                    <td className="p-2 font-semibold">{k.keyword}<span className="block text-xs font-normal text-slate-500">{k.matchType.toLowerCase()}</span></td>
+                {a.keywords.priority.map((k) => (
+                  <tr key={k.campaign + k.adGroup + k.keyword + k.matchType} data-row className="border-b border-slate-100 align-top">
+                    <td className="p-2 font-semibold [overflow-wrap:anywhere]">{k.keyword}<span className="block text-xs font-normal text-slate-500">{k.matchType.toLowerCase()} · {num(k.signups)} sign-ups</span></td>
                     <td className="p-2 text-xs text-slate-600 [overflow-wrap:anywhere]">{k.campaign} › {k.adGroup}</td>
                     <td className="p-2 text-right">{inr(k.cost)}</td>
                     <td className="p-2 text-right">{pct(k.impressionShare)}</td>
                     <td className={`p-2 text-right ${(k.lostRank || 0) >= 0.4 ? 'font-bold text-red-700' : ''}`}>{pct(k.lostRank)}</td>
                     <td className="p-2 text-right">{k.qs === null ? '—' : k.qs}</td>
+                    <td className="p-2 text-xs leading-relaxed text-slate-700">{k.fix}</td>
                   </tr>
                 ))}
               </tbody>
@@ -341,7 +344,6 @@ export function CompetitorsV2({ a, cs, proposed, ads }: { a: LmAnalysis; cs: Com
         </Block>
       ) : null}
 
-      <Block title="What they just launched" sub="New ads from the Meta, Google and YouTube ad libraries, and ideas to answer them.">{ads}</Block>
     </div>
   );
 }

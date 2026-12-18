@@ -1,6 +1,7 @@
 // "Not applicable": ideas the team has ruled out, with the reason. STARK hides them, and the same idea
 // worded differently (same words in another order, other punctuation), for good. Undo brings one back.
 import { neon } from '@neondatabase/serverless';
+import { unstable_noStore as noStore } from 'next/cache';
 import type { BusinessKey } from './businesses';
 
 export const REASONS = ['Tried, didn’t work', 'Not our business', 'Already doing it', 'Other'] as const;
@@ -17,7 +18,9 @@ export function dismissKey(kind: string, key: string): string {
 let ready = false;
 function db() {
   if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is missing in Vercel');
-  return neon(process.env.DATABASE_URL);
+  // Status reads must be live: never let Next's data cache keep an old answer (sent items went missing).
+  noStore();
+  return neon(process.env.DATABASE_URL, { fetchOptions: { cache: 'no-store' } });
 }
 async function ensure(sql: any) {
   if (ready) return;

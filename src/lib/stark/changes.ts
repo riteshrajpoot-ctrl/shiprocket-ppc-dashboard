@@ -2,6 +2,7 @@
 // STARK can only propose. The script copies proposals into the sheet tab "Approvals"; a change is applied
 // only after someone types Yes in the sheet (limited to Shiprocket accounts). Results are reported back here.
 import { neon } from '@neondatabase/serverless';
+import { unstable_noStore as noStore } from 'next/cache';
 import type { BusinessKey } from './businesses';
 
 // queued = proposed in STARK · awaiting = in the sheet, waiting for Yes/No · then applied / rejected / skipped / error
@@ -19,7 +20,9 @@ const LIMIT = { Headline: 30, Description: 90 };
 
 function db() {
   if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is missing in Vercel');
-  return neon(process.env.DATABASE_URL);
+  // Status reads must be live: never let Next's data cache keep an old answer (sent items went missing).
+  noStore();
+  return neon(process.env.DATABASE_URL, { fetchOptions: { cache: 'no-store' } });
 }
 let ready = false;
 async function ensure(sql: any) {

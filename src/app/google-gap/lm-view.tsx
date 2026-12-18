@@ -188,7 +188,7 @@ const loadLm = unstable_cache(async () => {
   const utm = { campaigns: a.campaigns.map((c) => c.name), pages: utmPages, log };
   a.counts.tracking += alerts.filter((x) => x.section === 'tracking').length;
   return { receivedAt: snap.receivedAt, generatedAt: snap.generatedAt, signupAction, labelStatus, a, landing, alerts, opps, gaps, opps2, utm, charts, compSearch, assets };
-}, ['lm-google-analysis-v11-seven'], { revalidate: 3600, tags: ['google-gap'] });
+}, ['lm-google-analysis-v12-seven'], { revalidate: 3600, tags: ['google-gap'] });
 
 export default async function LmGoogleView({ business, searchParams }: { business: Business; searchParams: Params }) {
   let data;
@@ -307,7 +307,7 @@ export default async function LmGoogleView({ business, searchParams }: { busines
             {section === 'campaigns' && <><CampaignsTable a={a} charts={data.charts || null} open={searchParams.c} link={(c) => link({ c })} utmBadge={(c) => <UtmBadge c={c} />} />{searchParams.c ? <AdGroupsCard a={a} name={searchParams.c} close={link({ c: undefined })} /> : null}<Budget a={a} /></>}
             {section === 'keywords' && <Keywords a={a} params={searchParams} link={link} all={all} negs={negs} negNote={negNote} labelStatus={data.labelStatus} />}
             {section === 'copy' && <CopyV2 a={a} assets={data.assets || []} />}
-            {section === 'competitors' && <CompetitorsV2 a={a} cs={data.compSearch || null} proposed={proposedNeg} ads={<CompetitorsInner comp={comp} hidden={hidden} />} />}
+            {section === 'competitors' && <CompetitorsV2 a={a} cs={data.compSearch || null} proposed={proposedNeg} ads={<CompetitorsInner comp={comp} hidden={hidden} part="cards" />} ideas={<CompetitorsInner comp={comp} hidden={hidden} part="ideas" />} />}
             {section === 'opportunities' && opps && <LmOppsView moves={[]} gaps={gapsShown} demand={o2 ? o2.demand : []} demandFetched={o2 ? o2.demandFetched : null} changes={changesShown} hasChanges={!!o2 && o2.changes.has} locs={locsShown} hidden={hidden} competitors={null} />}
             {section === 'utm' && data.utm && (
               <Card title="UTM builder" sub="Make the tracking link for a new campaign. It uses the same source and medium values as the existing data, names the campaign the way the account does, and adds utm_term={keyword} for Search, so sign-ups and first recharges are credited to the right campaign and keyword from day one.">
@@ -352,7 +352,11 @@ function AlertsBanner({ alerts, full }: { alerts: LmAlert[]; full?: boolean }) {
 
 type CompData = { highlights: Highlight[]; usps: UspResult | null; ideas: CompIdeasResult | null; trackerRun: string; note: string };
 
-function CompetitorsInner({ comp, hidden }: { comp: CompData | null; hidden: Dismissed[] }) {
+function CompetitorsInner({ comp, hidden, part }: { comp: CompData | null; hidden: Dismissed[]; part: 'cards' | 'ideas' }) {
+  if (part === 'ideas') {
+    return comp && comp.highlights.length ? <CompIdeas business="lm" initial={comp.ideas} trackerRun={comp.trackerRun} hiddenKeys={hidden.filter((h) => h.kind === 'comp').map((h) => h.key)} /> : <Empty>Ideas need competitor ads in the tracker first.</Empty>;
+  }
+  const ideas = comp && comp.ideas ? comp.ideas.ideas : [];
   return (
     <>
         {comp && comp.note ? <p className="text-sm text-red-700">Competitor tracker: {comp.note}</p> : null}
@@ -366,9 +370,30 @@ function CompetitorsInner({ comp, hidden }: { comp: CompData | null; hidden: Dis
                     <h3 className="text-base font-bold">{h.name}</h3>
                     <span className="text-xs text-slate-500">{h.newAds ? <b className="text-orange-700">{h.newAds} new</b> : 'no new'} · {num(h.activeAds)} active</span>
                   </div>
+                  {(() => {
+                    const tot = h.channels.meta + h.channels.google + h.channels.youtube || 1;
+                    return (
+                      <div className="flex h-2 overflow-hidden rounded bg-slate-100" aria-hidden="true">
+                        <span className="h-full bg-indigo-600" style={{ width: `${(100 * h.channels.meta) / tot}%` }} />
+                        <span className="h-full bg-orange-500" style={{ width: `${(100 * h.channels.google) / tot}%` }} />
+                        <span className="h-full bg-red-500" style={{ width: `${(100 * h.channels.youtube) / tot}%` }} />
+                      </div>
+                    );
+                  })()}
                   <p className="text-[11px] text-slate-500">Active: Meta {num(h.channels.meta)} · Google {num(h.channels.google)} · YouTube {num(h.channels.youtube)}{h.channels.google + h.channels.youtube > 0 ? ` · ${num(h.googleReadable)} Google/YouTube ads readable` : ''}</p>
                   {h.channels.google + h.channels.youtube === 0 ? <p className="text-[11px] text-amber-800">No Google ads tracked for {h.name}: add its Google advertiser account to the tracker.</p> : null}
-                  {h.newOffers.length ? <div className="flex flex-wrap gap-1">{h.newOffers.map((x) => <span key={x} className="rounded bg-orange-100 px-1.5 py-0.5 text-[11px] font-bold text-orange-900">New offer: {x}</span>)}</div> : null}
+                  {(() => {
+                    const offers: string[] = [];
+                    h.newOffers.concat(...h.ads.map((ad) => ad.offers)).forEach((x) => { if (offers.indexOf(x) < 0) offers.push(x); });
+                    // The tracker doesn't always tag offers; pick up prices written in the ad (₹0 COD charges, ₹39*).
+                    if (!offers.length) h.ads.forEach((ad) => (ad.text.match(/₹\s?\d[\d,]*\*?(?:\s+(?:COD|charges?|per|off|cashback|shipping|onwards)){0,2}/gi) || []).forEach((x) => { const t = x.trim(); if (offers.length < 4 && offers.indexOf(t) < 0) offers.push(t); }));
+                    return (
+                      <div>
+                        <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Offers they’re pushing</p>
+                        {offers.length ? <div className="mt-1 flex flex-wrap gap-1">{offers.map((x) => <span key={x} className={`rounded-full border px-2 py-0.5 text-[11px] font-bold ${h.newOffers.indexOf(x) >= 0 ? 'border-orange-300 bg-orange-100 text-orange-900' : 'border-orange-200 bg-orange-50 text-orange-800'}`}>{h.newOffers.indexOf(x) >= 0 ? 'New: ' : ''}{x}</span>)}</div> : <p className="mt-1 text-xs text-slate-500">No price or offer in their newest ads (brand / awareness).</p>}
+                      </div>
+                    );
+                  })()}
                   {h.ads.map((ad) => (
                     <div key={ad.id} className="rounded-md bg-slate-50 p-2">
                       <p className="text-[11px] text-slate-500"><b>{ad.id}</b> · {ad.sources.map((x) => ({ meta: 'Meta', google: 'Google', youtube: 'YouTube' } as Record<string, string>)[x.toLowerCase()] || x).join(' + ')} · since {new Date(ad.firstSeen).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}{ad.versions > 1 ? ` · ${ad.versions} versions` : ''}{ad.isNew ? ' · ' : ''}{ad.isNew ? <span className="font-bold text-orange-700">new</span> : null}</p>
@@ -385,13 +410,22 @@ function CompetitorsInner({ comp, hidden }: { comp: CompData | null; hidden: Dis
                       </ol>
                     ) : <a href="/competitors?b=lm" className="text-xs text-indigo-800 underline">Write USPs in Competitor View →</a>}
                   </div>
+                  {(() => {
+                    const ids = h.ads.map((ad) => ad.id);
+                    const idea = ideas.find((x) => x.evidence.some((e) => ids.indexOf(e) >= 0));
+                    return (
+                      <p className="rounded-r-md border-l-4 border-indigo-500 bg-indigo-50 px-2.5 py-2 text-sm">
+                        <b className="text-indigo-900">How we answer: </b>
+                        {idea ? <>{idea.title} <span className="text-xs text-slate-500">({idea.type}, see Ideas for us)</span></> : h.ads.some((ad) => ad.offers.length) ? 'Press “Suggest ideas” below for a response to these offers.' : 'Brand / awareness ads: no change to our bids. Keep their searches on the FTR rules below.'}
+                      </p>
+                    );
+                  })()}
                 </article>
               );
             })}
           </div>
         ) : comp && !comp.note ? <Empty>No competitor ads in the tracker for LM yet.</Empty> : null}
         {comp && comp.usps ? <p className="mt-2 text-xs text-slate-500">USPs written {new Date(comp.usps.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}. Refresh them in <a href="/competitors?b=lm" className="underline">Competitor View</a>.</p> : null}
-        {comp && comp.highlights.length ? <div className="mt-4 border-t border-slate-100 pt-3"><CompIdeas business="lm" initial={comp.ideas} trackerRun={comp.trackerRun} hiddenKeys={hidden.filter((h) => h.kind === 'comp').map((h) => h.key)} /></div> : null}
     </>
   );
 }
@@ -748,7 +782,7 @@ function Keywords({ a, params, link, all, negs, negNote, labelStatus }: { a: LmA
         </Card>
       )}
 
-      <Card title="Negatives sent for approval" sub="Status from the “STARK apply” script in the LM account. Each one needs a Yes in the “Approvals” tab of the LM sheet before it goes live. Undo proposes removing it again.">
+      <Card title="Negatives sent for approval" sub="Status from the “STARK apply” script in the LM account. Each one needs a Yes in the “Negatives” tab of the LM sheet before it goes live. Undo proposes removing it again.">
         {negNote ? <p className="text-sm text-amber-800">{negNote}</p> : <NegativesLog initial={negs} />}
       </Card>
     </>

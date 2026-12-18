@@ -12,7 +12,7 @@ const CHIP: Record<string, string> = {
   applied: 'bg-emerald-100 text-emerald-800', rejected: 'bg-slate-200 text-slate-700', skipped: 'bg-slate-100 text-slate-700', error: 'bg-red-100 text-red-800',
 };
 const LABEL: Record<string, string> = {
-  queued: 'Proposed · not in sheet yet', awaiting: 'In sheet · waiting for Yes', preview: 'Proposed · not in sheet yet',
+  queued: 'Approval pending · reaches the sheet at the next hourly run', awaiting: 'Approval pending · in the sheet, type Yes', preview: 'Approval pending · reaches the sheet at the next hourly run',
   applied: 'Approved and live', rejected: 'Rejected in sheet', skipped: 'Skipped', error: 'Error',
 };
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }) : '');

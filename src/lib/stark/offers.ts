@@ -1,6 +1,7 @@
 // STARK approved offers: the only prices, discounts and claims Claude may write into ads.
 // Upload as CSV or Excel (the STARK template), or as an image that Claude reads and a person confirms.
 import { neon } from '@neondatabase/serverless';
+import { unstable_noStore as noStore } from 'next/cache';
 import { inflateRawSync } from 'zlib';
 import type { BusinessKey } from './businesses';
 
@@ -26,7 +27,9 @@ const istToday = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().sl
 
 function db() {
   if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is missing in Vercel');
-  return neon(process.env.DATABASE_URL);
+  // Offers must be read live: a cached read showed "No approved offers" right after an upload (18 Dec).
+  noStore();
+  return neon(process.env.DATABASE_URL, { fetchOptions: { cache: 'no-store' } });
 }
 let ready = false;
 async function ensure(sql: any) {

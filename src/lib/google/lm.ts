@@ -170,7 +170,7 @@ export type LmKeyword = {
   campaign: string; adGroup: string; keyword: string; matchType: string; qs: number | null;
   adRelevance: string; expectedCtr: string; landingPage: string;
   cost: number; clicks: number; signups: number; cps: number | null;
-  impressionShare: number | null; lostRank: number | null;
+  impressionShare: number | null; lostRank: number | null; fix?: string;
 };
 export type LmDuplicate = { keyword: string; matchType: string; copies: { campaign: string; adGroup: string; cost: number; signups: number; cps: number | null }[]; excess: number };
 export type LmCompetitorSearch = { name: string; cost: number; signups: number; cps: number | null; inCompetitorCampaigns: number; inOtherCampaigns: number; campaigns: string[] };
@@ -802,7 +802,36 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION, l
     const excess = best === null ? 0 : copies.slice(1).reduce((z, c) => z + (c.cps === null || c.cps >= 1.3 * best ? Math.max(0, c.cost - c.signups * best) : 0), 0);
     return { keyword: xs[0].keyword, matchType: xs[0].matchType, copies, excess };
   }).filter((d) => d.excess > 0).sort((a, b) => b.excess - a.excess);
-  const priority = keywords.filter((k) => k.cost > 0).sort((a, b) => b.cost - a.cost).slice(0, 15);
+  // Non-brand keywords losing searches to rank (brand exact keywords already win high-intent searches, so they're left out).
+  // Each gets one fix: Quality Score first; raise the bid only where its sign-ups are no dearer than the non-brand average.
+  const nbKw = keywords.filter((k) => !/brand/i.test(k.campaign) && k.cost > 0);
+  const nbSu = nbKw.reduce((z, k) => z + k.signups, 0);
+  const nbCps = nbSu ? nbKw.reduce((z, k) => z + k.cost, 0) / nbSu : null;
+  // Bids follow FTR: a keyword's own FTR isn't reliable (utm_term), so its campaign's cost per FTR decides.
+  const nbC = campaigns.filter((c) => c.group === 'Non-brand');
+  const nbFtr = nbC.reduce((z, c) => z + (c.ftr || 0), 0);
+  const nbCpf = nbFtr ? nbC.reduce((z, c) => z + c.ftrSpend, 0) / nbFtr : null;
+  const campOf: Record<string, LmCampaign> = {};
+  campaigns.forEach((c) => { campOf[c.name] = c; });
+  const rs = (v: number) => '₹' + Math.round(v).toLocaleString('en-IN');
+  const PARTS: Record<string, string> = { adRelevance: 'ad relevance (put the keyword in a headline)', expectedCtr: 'expected CTR (stronger headline / offer)', landingPage: 'landing page (send it to a page about this search)' };
+  const priority = nbKw.filter((k) => (k.lostRank || 0) >= 0.25 && k.cost >= 3000)
+    .sort((a, b) => b.cost * (b.lostRank || 0) - a.cost * (a.lostRank || 0)).slice(0, 15)
+    .map((k) => {
+      const weak = (['adRelevance', 'expectedCtr', 'landingPage'] as const).filter((p) => k[p] === 'BELOW_AVERAGE').map((p) => PARTS[p]);
+      let fix: string;
+      if ((k.qs !== null && k.qs <= 5) || weak.length) fix = `Fix Quality Score before bidding: ${weak.length ? weak.join('; ') : 'QS ' + k.qs}.`;
+      else {
+        const c = campOf[k.campaign];
+        const cpf = c ? c.costPerFtr : null;
+        const ftrOk = cpf !== null && nbCpf !== null && cpf <= nbCpf;
+        const suOk = k.signups >= 3 && nbCps !== null && k.cps !== null && k.cps <= nbCps * 1.1;
+        if (ftrOk && suOk) fix = `Raise the bid 10–15%: campaign FTR at ${rs(cpf!)} (non-brand ${rs(nbCpf!)}) and this keyword's sign-ups at ${rs(k.cps!)} (avg ${rs(nbCps!)}).`;
+        else if (!ftrOk) fix = cpf === null ? `Don't raise the bid: no FTR from ${k.campaign} yet. Fix the ad and page first.` : `Don't raise the bid: ${k.campaign} costs ${rs(cpf)} per FTR vs ${rs(nbCpf || 0)} non-brand average. More rank here buys more costly FTR.`;
+        else fix = k.signups ? `Don't raise the bid: sign-ups cost ${rs(k.cps || 0)} vs ${rs(nbCps || 0)} non-brand average. Fix the ad and page first.` : `Don't raise the bid: no sign-ups yet. Check its search terms in Wasted spend.`;
+      }
+      return { ...k, fix };
+    });
 
   // ----- ad copy (30 days) -----
   const rated = rateLmAssets(tabs);

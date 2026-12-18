@@ -37,7 +37,7 @@ export type CompIdeasResult = { business: BusinessKey; createdAt: string; tracke
 export type OurContext = {
   offers: { claim: string; conditions: string }[];
   auctions: { domain: string; impressionShare: string; overlap: string; aboveUs: string; weOutrank: string }[];
-  competitorSearches: { name: string; cost: number; signups: number; cps: number | null }[];
+  competitorSearches: { name: string; cost: number; signups: number; cps: number | null; starkSays?: string[] }[];
   competitorKeywords: { keyword: string; avgMonthly: number; growth: number | null; bidRange: string }[];
   ftr: { costPerFtr: number | null; ftrRate: number | null };
 };
@@ -51,7 +51,15 @@ Rules:
 - evidence: the ids (H… or U…) the idea is based on; at least one. Never mention anything not in the input.
 - headlines: only for "Ad copy" ideas, 2 to 4 Google Ads headlines, max 30 characters each. Use ONLY claims and numbers from OUR approved offers; if there are none, write headlines without numbers or prices. Never use a competitor's name in a headline.
 - Do not suggest copying a competitor's offer unless it is in our approved offers; you may suggest the team review it.
+- Never suggest bidding on, scaling or adding keywords for tracking, login, customer care, contact numbers, franchise, jobs, app downloads or "near me": those searchers are a rival's existing customers or job seekers, and we block them in our own campaigns.
+- Judge our competitor searches on first recharges (cost per FTR), never on sign-ups alone. Suggest more budget or higher bids only where the input shows FTR at a fair cost; otherwise suggest fixing the ad or page, or a lower bid.
+- A "Keywords" or "Budget & bids" idea must rest on our own data in the input (competitor searches, auctions, search volumes), not only on a competitor ad; brand-building or event ads are not a reason to change bids.
 Reply with JSON only: {"ideas":[{"type":"...","title":"...","why":"...","action":"...","evidence":["H1"],"headlines":["..."]}]}`;
+
+// Searches nobody should bid on or scale (a rival's existing customers, job seekers). Ideas mentioning them are dropped,
+// also from ideas saved before this rule existed.
+export const NO_BID = /(track|tracking|login|log in|sign in|customer care|care number|contact|helpline|phone number|toll free|franchise|\bjobs?\b|vacanc|career|salary|apk|app download|near ?me)/i;
+const okIdea = (x: { title: string; action: string; why: string; type: string }) => !(x.type === 'Keywords' || x.type === 'Budget & bids') || !NO_BID.test(`${x.title} ${x.action}`);
 
 export async function generateCompIdeas(business: BusinessKey, highlights: Highlight[], usps: UspResult | null, ctx: OurContext, trackerRun: string): Promise<CompIdeasResult> {
   if (!highlights.length) throw new Error('No competitor ads in the tracker for this business yet');
@@ -86,7 +94,7 @@ export async function generateCompIdeas(business: BusinessKey, highlights: Highl
       type: IDEA_TYPES.indexOf(String(x.type)) >= 0 ? String(x.type) : 'Ad copy', title: String(x.title || '').slice(0, 120),
       why: String(x.why || '').slice(0, 400), action: String(x.action || '').slice(0, 300), evidence, headlines: String(x.type) === 'Ad copy' ? headlines : [],
     };
-  }).filter((x) => x.title && x.evidence.length).slice(0, 5); // every idea must point to a real competitor ad or USP
+  }).filter((x) => x.title && x.evidence.length && okIdea(x)).slice(0, 5); // every idea must point to a real competitor ad or USP
   return { business, createdAt: new Date().toISOString(), trackerRun, ideas };
 }
 
@@ -110,5 +118,7 @@ export async function getCompIdeas(business: BusinessKey): Promise<CompIdeasResu
   const sql = db();
   await ensure(sql);
   const rows = (await sql`SELECT result FROM stark_comp_ideas WHERE business = ${business}`) as any[];
-  return rows.length ? (rows[0].result as CompIdeasResult) : null;
+  if (!rows.length) return null;
+  const r = rows[0].result as CompIdeasResult;
+  return { ...r, ideas: (r.ideas || []).filter(okIdea) };
 }

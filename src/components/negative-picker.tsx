@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useRouter } from 'next/navigation';
 
 // cost and signups are over `days`; recentCost is the last 30 days (is it still spending?).
@@ -12,9 +12,27 @@ const rowKey = (r: NegRow) => `${r.campaign}|${r.adGroup || ''}|${r.text}|${r.ma
 
 // Pick search terms to block, then send them for approval. Nothing changes in Google Ads until someone types Yes
 // in the "Approvals" sheet; the "STARK apply" script then adds them as negatives in that campaign.
-export default function NegativePicker({ business, rows: allRows, proposed, cap = 25, days = 90, search = false, initialQuery = '' }: {
+// The same negative in the same campaign can come from several ad groups (e.g. [my shiprocket] matched two keywords).
+// It is one negative, so the rows are merged: one tick box, costs and clicks added up.
+function merge(list: NegRow[]): NegRow[] {
+  const by: Record<string, NegRow> = {};
+  const out: NegRow[] = [];
+  list.forEach((r) => {
+    const k = rowKey(r).toLowerCase();
+    const x = by[k];
+    if (!x) { by[k] = { ...r }; out.push(by[k]); return; }
+    x.cost += r.cost; x.signups += r.signups;
+    if (r.clicks !== undefined) x.clicks = (x.clicks || 0) + r.clicks;
+    if (r.recentCost !== undefined) x.recentCost = (x.recentCost || 0) + r.recentCost;
+    if (r.detail && x.detail !== r.detail) x.detail = x.detail ? `${x.detail}; ${r.detail}` : r.detail;
+  });
+  return out.sort((a, b) => b.cost - a.cost);
+}
+
+export default function NegativePicker({ business, rows: rawRows, proposed, cap = 25, days = 90, search = false, initialQuery = '' }: {
   business: string; rows: NegRow[]; proposed: Record<string, string>; cap?: number; days?: number; search?: boolean; initialQuery?: string;
 }) {
+  const allRows = merge(rawRows);
   // Optional search box + intent chips (rows' tag) above the list.
   const [q, setQ] = useState(initialQuery);
   const [tag, setTag] = useState('');
@@ -28,17 +46,18 @@ export default function NegativePicker({ business, rows: allRows, proposed, cap 
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
   const router = useRouter();
+  const uid = useId().replace(/:/g, '');
 
   const open = rows.filter((r) => !proposed[rowKey(r).toLowerCase()]);
   const shown = showAll ? rows : rows.slice(0, cap);
-  const chosen = rows.filter((r) => picked[rowKey(r)]);
+  const chosen = allRows.filter((r) => picked[rowKey(r)]);   // picks stay picked when you change the search
+  const hiddenPicked = chosen.length - rows.filter((r) => picked[rowKey(r)]).length;
   const chosenCost = chosen.reduce((z, r) => z + r.cost, 0);
 
+  const toggle = (k: string) => setPicked((p) => { const n = { ...p }; if (n[k]) delete n[k]; else n[k] = true; return n; });
   const toggleAll = () => {
     const allOn = open.every((r) => picked[rowKey(r)]);
-    const n: Record<string, boolean> = {};
-    if (!allOn) open.forEach((r) => { n[rowKey(r)] = true; });
-    setPicked(n);
+    setPicked((p) => { const n = { ...p }; open.forEach((r) => { if (allOn) delete n[rowKey(r)]; else n[rowKey(r)] = true; }); return n; });
   };
 
   async function send() {
@@ -82,7 +101,7 @@ export default function NegativePicker({ business, rows: allRows, proposed, cap 
         </div>
       ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2">
-        <p className="text-sm text-slate-700"><b>{chosen.length}</b> picked{chosen.length ? ` · ${inr(chosenCost)} in ${days} days (about ${inr((chosenCost * 7) / days)} a week)` : ''}</p>
+        <p className="text-sm text-slate-700"><b>{chosen.length}</b> picked{chosen.length ? ` · ${inr(chosenCost)} in ${days} days (about ${inr((chosenCost * 7) / days)} a week)` : ''}{hiddenPicked > 0 ? ` · ${hiddenPicked} not shown by this search` : ''}{chosen.length ? <button type="button" onClick={() => setPicked({})} className="ml-2 text-xs font-semibold text-indigo-700 underline">Clear picks</button> : null}</p>
         <div className="flex flex-wrap gap-2">
           <button type="button" onClick={toggleAll} disabled={!open.length} className="min-h-[36px] rounded-md border border-slate-300 bg-white px-3 text-sm font-semibold disabled:opacity-40">
             {open.length && open.every((r) => picked[rowKey(r)]) ? 'Clear' : `Select all ${open.length}`}
@@ -99,7 +118,7 @@ export default function NegativePicker({ business, rows: allRows, proposed, cap 
             {chosen.map((r) => <li key={rowKey(r)} className="border-b border-slate-100 p-2"><b>{fmt(r)}</b> → {r.campaign}{r.adGroup ? ` › ${r.adGroup}` : ' (whole campaign)'}</li>)}
           </ul>
           <p className="text-xs text-slate-600">
-            Nothing changes in Google Ads yet. Each one waits in the sheet tab “Approvals” until someone types Yes. Exact [..] blocks only that search; phrase “..” blocks every search containing those words, so check phrase negatives carefully.
+            Nothing changes in Google Ads yet. Each one waits in the sheet tab “{business === 'lm' ? 'Negatives' : 'Approvals'}” until someone types Yes. Exact [..] blocks only that search; phrase “..” blocks every search containing those words, so check phrase negatives carefully.
           </p>
           {err && <p className="text-sm text-red-700">{err}</p>}
           <div className="flex gap-2">
@@ -123,14 +142,15 @@ export default function NegativePicker({ business, rows: allRows, proposed, cap 
             </tr>
           </thead>
           <tbody className="tabular-nums">
-            {shown.map((r) => {
+            {shown.map((r, i) => {
               const k = rowKey(r);
               const status = proposed[k.toLowerCase()];
-              const id = 'neg-' + k.replace(/[^a-z0-9]/gi, '-');
+              const id = `neg-${uid}-${i}`;   // unique per row, whatever characters the search has
               return (
-                <tr key={k} className={`border-b border-slate-100 ${picked[k] ? 'bg-emerald-50' : ''}`}>
+                <tr key={k} onClick={(e) => { if (status || (e.target as HTMLElement).closest('input,label,a,button')) return; toggle(k); }}
+                  className={`border-b border-slate-100 ${status ? '' : 'cursor-pointer hover:bg-slate-50'} ${picked[k] ? 'bg-emerald-50 hover:bg-emerald-50' : ''}`}>
                   <td className="px-2 py-2 align-top">
-                    {status ? null : <input id={id} type="checkbox" className="h-4 w-4" checked={!!picked[k]} onChange={() => setPicked((p) => { const n = { ...p }; if (n[k]) delete n[k]; else n[k] = true; return n; })} />}
+                    {status ? null : <input id={id} type="checkbox" className="h-5 w-5 cursor-pointer accent-emerald-600" checked={!!picked[k]} onChange={() => toggle(k)} />}
                   </td>
                   <td className="px-2 py-2 align-top">
                     <label htmlFor={id} className="font-medium">{fmt(r)}</label>
