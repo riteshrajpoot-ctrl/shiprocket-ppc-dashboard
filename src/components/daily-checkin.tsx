@@ -28,8 +28,12 @@ function deviceId(): string {
 }
 
 function currentBiz(): 'lm' | 'quick' {
-  const q = new URLSearchParams(window.location.search).get('b');
+  const sp = new URLSearchParams(window.location.search);
+  const q = sp.get('b');
   if (q === 'lm' || q === 'quick') return q;
+  // On /checkin the page being opened is in ?next=…, so read its b= (else LM visits were logged as Quick).
+  const next = sp.get('next');
+  if (next) { try { const nb = new URL(next, window.location.origin).searchParams.get('b'); if (nb === 'lm' || nb === 'quick') return nb; } catch { /* ignore */ } }
   const m = document.cookie.match(/(?:^|;\s*)stark_business=(lm|quick)/);
   return m ? (m[1] as 'lm' | 'quick') : 'quick';
 }
