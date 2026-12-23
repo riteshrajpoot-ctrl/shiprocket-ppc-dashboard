@@ -4,12 +4,12 @@
 import { neon } from '@neondatabase/serverless';
 import type { BusinessKey } from './businesses';
 
-export type CheckIn = { id: number; name: string; business: BusinessKey; day: string; time: string; page: string; device: string; deviceLabel: string; at: string };
+export type CheckIn = { id: number; name: string; email: string; business: BusinessKey; day: string; time: string; page: string; device: string; deviceLabel: string; at: string };
 
 let ready = false;
 function db() {
   if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is missing in Vercel');
-  return neon(process.env.DATABASE_URL);
+  return neon(process.env.DATABASE_URL, { fetchOptions: { cache: 'no-store' } });   // approval answers must be live
 }
 async function ensure(sql: any) {
   if (ready) return;
@@ -17,6 +17,7 @@ async function ensure(sql: any) {
     page text NOT NULL DEFAULT '', at timestamptz NOT NULL DEFAULT now())`;
   await sql`ALTER TABLE stark_usage_log ADD COLUMN IF NOT EXISTS device text NOT NULL DEFAULT ''`;
   await sql`ALTER TABLE stark_usage_log ADD COLUMN IF NOT EXISTS device_label text NOT NULL DEFAULT ''`;
+  await sql`ALTER TABLE stark_usage_log ADD COLUMN IF NOT EXISTS email text NOT NULL DEFAULT ''`;
   await sql`CREATE INDEX IF NOT EXISTS stark_usage_log_at ON stark_usage_log (at)`;
   ready = true;
 }
@@ -28,8 +29,17 @@ const timeOf = (d: Date) => new Intl.DateTimeFormat('en-GB', { timeZone: IST, ho
 
 const toRow = (r: any): CheckIn => {
   const at = new Date(r.at);
-  return { id: Number(r.id), name: r.name, business: r.business, day: dayOf(at), time: timeOf(at), page: r.page || '', device: r.device || '', deviceLabel: r.device_label || '', at: at.toISOString() };
+  return { id: Number(r.id), name: r.name, email: r.email || '', business: r.business, day: dayOf(at), time: timeOf(at), page: r.page || '', device: r.device || '', deviceLabel: r.device_label || '', at: at.toISOString() };
 };
+
+// Login id = work email. Allowed domains come from STARK_EMAIL_DOMAINS (comma list), default Shiprocket's.
+export function cleanEmail(v: unknown): string {
+  const s = String(v || '').trim().toLowerCase();
+  if (s.length > 80 || !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(s)) throw new Error('Please enter your work email');
+  const domains = String(process.env.STARK_EMAIL_DOMAINS || 'shiprocket.com,shiprocket.in').toLowerCase().split(',').map((d) => d.trim()).filter(Boolean);
+  if (!domains.some((d) => s.endsWith('@' + d))) throw new Error(`Use your ${domains.map((d) => '@' + d).join(' or ')} email`);
+  return s;
+}
 
 export function cleanName(v: unknown): string {
   const s = String(v || '').replace(/\s+/g, ' ').trim();
@@ -49,12 +59,12 @@ export function deviceLabel(ua: string): string {
   return `${b} · ${o}`;
 }
 
-export async function addCheckIn(name: string, business: BusinessKey, page: string, device: string, label: string): Promise<CheckIn> {
+export async function addCheckIn(name: string, email: string, business: BusinessKey, page: string, device: string, label: string): Promise<CheckIn> {
   const sql = db();
   await ensure(sql);
   const p = String(page || '').startsWith('/') ? String(page).slice(0, 120) : '';
-  const rows = (await sql`INSERT INTO stark_usage_log (name, business, page, device, device_label)
-    VALUES (${name}, ${business}, ${p}, ${device}, ${label.slice(0, 40)}) RETURNING *`) as any[];
+  const rows = (await sql`INSERT INTO stark_usage_log (name, email, business, page, device, device_label)
+    VALUES (${name}, ${email}, ${business}, ${p}, ${device}, ${label.slice(0, 40)}) RETURNING *`) as any[];
   return toRow(rows[0]);
 }
 
@@ -64,4 +74,45 @@ export async function checkInsAfter(afterId: number, limit = 500): Promise<Check
   await ensure(sql);
   const rows = (await sql`SELECT * FROM stark_usage_log WHERE id > ${afterId} ORDER BY id LIMIT ${limit}`) as any[];
   return rows.map(toRow);
+}
+
+// ---------- new-computer approval ----------
+// The admin answers "Is it really them?" in the Devices tab of the usage sheet; the sheet script sends each Yes/No here,
+// with the date it was typed. STARK lets an email in on a computer only with a Yes from the last 30 days; after that
+// the sheet asks again. Until the sheet has sent its first answer nobody is held (an old sheet script can't lock anyone out).
+export const APPROVAL_DAYS = 30;
+export type DeviceStatus = 'open' | 'approved' | 'pending' | 'rejected';
+const devKey = (name: string, device: string) => `${name.toLowerCase()}|${device || 'unknown'}`;
+
+async function ensureDev(sql: any) {
+  await sql`CREATE TABLE IF NOT EXISTS stark_device_ok (key text PRIMARY KEY, status text NOT NULL, at timestamptz NOT NULL DEFAULT now())`;
+}
+
+export async function deviceStatus(name: string, device: string): Promise<DeviceStatus> {
+  const sql = db();
+  await ensureDev(sql);
+  const any = (await sql`SELECT 1 FROM stark_device_ok LIMIT 1`) as any[];
+  if (!any.length) return 'open';
+  const rows = (await sql`SELECT status, at FROM stark_device_ok WHERE key = ${devKey(name, device)}`) as any[];
+  if (!rows.length) return 'pending';
+  if (rows[0].status !== 'yes') return 'rejected';
+  return Date.now() - new Date(rows[0].at).getTime() <= APPROVAL_DAYS * 86400e3 ? 'approved' : 'pending';
+}
+
+// From the sheet script: [{ key: "ritesh@shiprocket.com|ab12…", decision: "Yes" | "No", at: "2026-12-18T10:00:00Z" }]. Blank answers are skipped.
+export async function setDeviceDecisions(list: { key: string; decision: string; at?: string }[]): Promise<number> {
+  const sql = db();
+  await ensureDev(sql);
+  let n = 0;
+  for (const x of list.slice(0, 2000)) {
+    const key = String(x.key || '').toLowerCase().slice(0, 140);
+    const d = String(x.decision || '').trim().toLowerCase();
+    if (!/^[^|]{2,80}\|[a-z0-9]{3,40}$/.test(key) || (d !== 'yes' && d !== 'no')) continue;
+    // When the admin typed it (sheet's "Approved on"); never later than now, so a typo can't stretch the 30 days.
+    const t = Date.parse(String(x.at || ''));
+    const at = new Date(isNaN(t) ? Date.now() : Math.min(t, Date.now())).toISOString();
+    await sql`INSERT INTO stark_device_ok (key, status, at) VALUES (${key}, ${d}, ${at}) ON CONFLICT (key) DO UPDATE SET status = ${d}, at = ${at}`;
+    n++;
+  }
+  return n;
 }

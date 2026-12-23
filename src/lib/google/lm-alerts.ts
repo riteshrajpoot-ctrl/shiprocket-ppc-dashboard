@@ -4,7 +4,12 @@ import type { LmAnalysis } from './lm';
 import type { LandingAnalysis } from './lm-landing';
 
 type Tabs = Record<string, any[]>;
-export type LmAlert = { key: string; severity: 'bad' | 'warn'; title: string; detail: string; section: 'tracking' | 'landing' | 'campaigns' | 'utm' };
+// big = hits the whole funnel (Ritesh, 18 Dec): only these are emailed. Everything else shows on STARK's Tracking page only.
+export type LmAlert = { key: string; severity: 'bad' | 'warn'; title: string; detail: string; section: 'tracking' | 'landing' | 'campaigns' | 'utm'; big?: boolean };
+// Account-wide breaks: sign-up action gone/disabled, account sign-ups collapsed, UTMs stopped reaching BigQuery overall.
+const BIG_FAMILIES = ['action-missing', 'action-status', 'signup-drop', 'utm-drop'];
+// A landing page is big when it carries this share of all web landing-page spend (30 days).
+const BIG_PAGE_SHARE = 0.15;
 
 const s = (v: any) => (v === null || v === undefined ? '' : String(v));
 const n = (v: any) => { const x = Number(v); return isFinite(x) ? x : 0; };
@@ -96,6 +101,10 @@ export function lmAlerts(tabs: Tabs, a: LmAnalysis, landing: LandingAnalysis | n
   }
 
   // 4) Landing pages: broken, or losing the UTM on a redirect (only pages with real spend).
+  const pageCost: Record<string, number> = {};
+  let allPageCost = 0;
+  if (landing) landing.campaigns.forEach((lc) => lc.pages.forEach((p) => { pageCost[p.page] = (pageCost[p.page] || 0) + p.cost; allPageCost += p.cost; }));
+  const bigPage = (page: string) => allPageCost > 0 && (pageCost[page] || 0) / allPageCost >= BIG_PAGE_SHARE;
   if (landing) landing.campaigns.forEach((lc) => lc.pages.forEach((p) => {
     if (p.cost < 1000) return;
     if (p.health.status === 'broken') out.push({ key: 'url-broken|' + p.page, severity: 'bad', section: 'landing', title: `Landing page broken: ${p.page} (HTTP ${p.health.code})`, detail: `${lc.campaign} spent ${inr(p.cost)} on it in 30 days.` });
@@ -121,5 +130,10 @@ export function lmAlerts(tabs: Tabs, a: LmAnalysis, landing: LandingAnalysis | n
 
   // De-duplicate pages shared by several campaigns.
   const seen: Record<string, boolean> = {};
-  return out.filter((x) => (seen[x.key] ? false : (seen[x.key] = true)));
+  return out.filter((x) => (seen[x.key] ? false : (seen[x.key] = true))).map((x) => {
+    const fam = x.key.split('|')[0];
+    const page = x.key.slice(fam.length + 1);
+    const big = BIG_FAMILIES.indexOf(fam) >= 0 || ((fam === 'url-broken' || fam === 'url-utm') && bigPage(page));
+    return big ? { ...x, big: true, detail: fam.indexOf('url-') === 0 ? `${x.detail} This page carries ${Math.round(100 * (pageCost[page] || 0) / allPageCost)}% of all landing-page spend.` : x.detail } : x;
+  });
 }

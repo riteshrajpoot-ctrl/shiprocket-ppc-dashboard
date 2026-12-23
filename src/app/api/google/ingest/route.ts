@@ -74,7 +74,8 @@ export async function POST(req: Request) {
       let links: { campaign: string; createdAt: string }[] = [];
       try { links = await listUtmLinks(b); } catch {}
       const list = lmAlerts(tabs, a, analyzeLanding(tabs, a), action, links);
-      alerts = await markAlerts(b, list);
+      // Only funnel-wide issues are emailed (and tracked for "fixed" emails); the rest show on STARK's Tracking page.
+      alerts = await markAlerts(b, list.filter((x) => x.big), 'daily');
     } catch (e) { alerts = { error: (e as Error).message, new: [] }; }
   }
   revalidateTag('google-gap');
