@@ -84,8 +84,19 @@ export function lmAlerts(tabs: Tabs, a: LmAnalysis, landing: LandingAnalysis | n
     const today = addDays(end, 1);
     const lag = bqMax ? Math.round((Date.parse(today) - Date.parse(bqMax)) / 86400000) : 99;
     if (lag >= 3) out.push({ key: 'bq-stale|' + bqMax, severity: 'warn', section: 'tracking', title: `BigQuery sign-ups are ${lag} days old`, detail: `The latest sign-up day in BigQuery is ${bqMax ? nice(bqMax) : 'unknown'}. FTR and UTM checks stop updating until the warehouse refreshes.` });
-    const last = bqMax && bqMax < end ? bqMax : end;
-    const sumDays = (m: Record<string, number>, from: number, to: number) => { let z = 0; for (let k = from; k <= to; k++) z += m[addDays(last, -k)] || 0; return z; };
+    // The warehouse fills the latest days over ~2 days (23 Dec: at the 5 AM run 22 Dec had almost nothing and 21 Dec was
+    // ~75% loaded, which raised a false "UTMs stopped" alert). So compare only days that are surely complete: up to 2 days
+    // before the latest BigQuery day.
+    const lastBq = bqMax && bqMax < end ? bqMax : end;
+    const last = addDays(lastBq, -2);
+    // Days when the Google Ads sign-up tag itself was broken (under 40% of the 7 days before) say nothing about UTMs:
+    // leave them out of both sides (e.g. the GTM break 16–18 Dec).
+    const adsBroken = (d: string) => {
+      const prev: number[] = []; for (let k = 1; k <= 7; k++) prev.push(su[addDays(d, -k)] || 0);
+      prev.sort((x, y) => x - y); const med = prev[3];
+      return med >= 20 && (su[d] || 0) < 0.4 * med;
+    };
+    const sumDays = (m: Record<string, number>, from: number, to: number) => { let z = 0; for (let k = from; k <= to; k++) { const d = addDays(last, -k); if (!adsBroken(d)) z += m[d] || 0; } return z; };
     const ads3 = sumDays(su, 0, 2), bq3 = sumDays(bq, 0, 2), ads28 = sumDays(su, 3, 30), bq28 = sumDays(bq, 3, 30);
     if (ads3 >= 50 && ads28 > 0 && bq28 > 0) {
       const r3 = bq3 / ads3, r28 = bq28 / ads28;
