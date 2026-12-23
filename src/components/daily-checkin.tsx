@@ -125,6 +125,7 @@ export default function DailyCheckin() {
         </div>
         <h2 id="checkin-h" className="mt-3 text-xl font-bold text-slate-900">{title}</h2>
         {who ? <p className="mt-1 text-sm font-semibold text-slate-700">{who}</p> : null}
+        <p className="mt-1 text-xs text-slate-500">This computer: <b>#{deviceId().slice(0, 6)}</b> (the same # as its row in the Devices tab)</p>
         <p className="mt-2 text-sm text-slate-600">{text}</p>
         {wait !== 'rejected' ? <button type="button" onClick={() => (wait === 'error' ? logVisit() : recheck())} className="mt-5 w-full rounded-lg bg-orange-500 py-3 text-sm font-bold text-white hover:bg-orange-600">Check again</button> : null}
         <button type="button" onClick={signOut} className="mt-2 w-full py-2 text-xs font-semibold text-slate-500 underline hover:text-slate-800">Not you? Sign out</button>
