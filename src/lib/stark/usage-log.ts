@@ -91,8 +91,7 @@ async function ensureDev(sql: any) {
 export async function deviceStatus(name: string, device: string): Promise<DeviceStatus> {
   const sql = db();
   await ensureDev(sql);
-  const any = (await sql`SELECT 1 FROM stark_device_ok LIMIT 1`) as any[];
-  if (!any.length) return 'open';
+  // 23 Dec (Ritesh): nobody gets in until the admin picks Yes in the Devices tab, not even before the first Yes.
   const rows = (await sql`SELECT status, at FROM stark_device_ok WHERE key = ${devKey(name, device)}`) as any[];
   if (!rows.length) return 'pending';
   if (rows[0].status !== 'yes') return 'rejected';

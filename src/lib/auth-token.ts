@@ -40,5 +40,6 @@ export function endOfTodayIST(): number {
   return d.getTime() - 5.5 * 3600e3 + 3 * 3600e3;
 }
 
-export const COOKIE = { pw: 'ppc_auth', dev: 'stark_dev' };
+// dev renamed 23 Dec so day passes handed out before the lock ("open") stop working at once.
+export const COOKIE = { pw: 'ppc_auth', dev: 'stark_dev2' };
 export const cookieOpts = (maxAgeSec: number) => ({ httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax' as const, maxAge: maxAgeSec, path: '/' });
