@@ -4,7 +4,7 @@ import { BUSINESS_COOKIE } from '../../../../lib/stark/businesses';
 // The Shiprocket LM | Shiprocket Quick switch: remembers the choice for a year, then goes back to the page.
 export function GET(req: Request) {
   const url = new URL(req.url);
-  const b = url.searchParams.get('b') === 'lm' ? 'lm' : 'quick';
+  const q = url.searchParams.get('b'); const b = q === 'lm' ? 'lm' : q === 'checkout' ? 'checkout' : 'quick';
   const next = url.searchParams.get('next') || '/creative-fatigue';
   const safeNext = next.startsWith('/') && !next.startsWith('//') ? next : '/creative-fatigue';
   const res = NextResponse.redirect(new URL(safeNext, url.origin));

@@ -16,7 +16,7 @@ export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
 // Snapshots kept per business. LM sends far more rows (search terms, keywords, ads), so it keeps fewer.
-const KEEP: Record<string, number> = { quick: 30, lm: 10 };
+const KEEP: Record<string, number> = { quick: 30, lm: 10, checkout: 10 };
 
 function authorised(req: Request, url: URL) {
   const expected = process.env.STARK_INGEST_KEY;
@@ -61,11 +61,12 @@ export async function POST(req: Request) {
     SELECT id FROM stark_google_snapshots WHERE business = ${b} ORDER BY id DESC LIMIT ${KEEP[b] || 10})`;
   // LM: keep daily history and weekly negative checks beyond the script's 35-day window (savings report).
   let history: any = null, alerts: any = null;
-  if (b === 'lm') {
+  // LM and Checkout share the search view: daily history, negative checks and alerts.
+  if (b === 'lm' || b === 'checkout') {
     const tabs: Record<string, any[]> = {};
     Object.keys(body.tabs).forEach((k) => { tabs[k] = Array.isArray(body.tabs[k]) ? toObjects(body.tabs[k]) : []; });
     try {
-      history = await saveLmHistory(b, tabs, await listNegatives('lm', 2000), body.signup_action ? String(body.signup_action) : undefined);
+      history = await saveLmHistory(b, tabs, await listNegatives(b, 2000), body.signup_action ? String(body.signup_action) : undefined);
     } catch (e) { history = { error: (e as Error).message }; }
     // Alerts (broken pages, lost UTMs, missing sign-up event): new ones go back to the script, which emails them.
     try {

@@ -32,7 +32,7 @@ export default function UrlFixPicker({ business, rows, proposed, initial }: { bu
       const res = await fetch('/api/stark/urlfixes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ b: business, by, fixes: chosen.map((r) => r.fix) }) });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Could not send the fixes');
-      setMsg(`${json.length} fix${json.length === 1 ? '' : 'es'} sent for approval${json.length < chosen.length ? ` (${chosen.length - json.length} already proposed)` : ''}. At its next hourly run the “STARK apply” script adds them to the “${business === 'lm' ? 'UTM & final URL changes' : 'Approvals'}” tab (IDs U…). Type Yes to apply each one.`);
+      setMsg(`${json.length} fix${json.length === 1 ? '' : 'es'} sent for approval${json.length < chosen.length ? ` (${chosen.length - json.length} already proposed)` : ''}. At its next hourly run the “STARK apply” script adds them to the “${(business === 'lm' || business === 'checkout') ? 'UTM & final URL changes' : 'Approvals'}” tab (IDs U…). Type Yes to apply each one.`);
       setPicked({}); setConfirming(false);
       router.refresh();
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }

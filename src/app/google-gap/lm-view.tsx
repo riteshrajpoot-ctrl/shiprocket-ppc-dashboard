@@ -12,7 +12,7 @@ import IntentLabeler from '../../components/intent-labeler';
 import UrlFixPicker, { type UrlFixRow } from '../../components/url-fix-picker';
 import { listUrlFixes, type UrlFix } from '../../lib/stark/url-fixes';
 import { analyzeLanding, type LandingAnalysis } from '../../lib/google/lm-landing';
-import { lmAlerts, type LmAlert } from '../../lib/google/lm-alerts';
+import { lmAlerts, signupGapDays, type LmAlert } from '../../lib/google/lm-alerts';
 import { analyzeOpps, type LmOpps } from '../../lib/google/lm-opps';
 import { analyzeGaps, type LmGaps } from '../../lib/google/lm-gaps';
 import { marketDemand, payChanges, locations, bestMoves } from '../../lib/google/lm-opps2';
@@ -35,7 +35,7 @@ import { getUsps, type UspResult } from '../../lib/competitors/usp';
 import { recentHighlights, getCompIdeas, type Highlight, type CompIdeasResult } from '../../lib/competitors/lm-highlights';
 import { getIntents } from '../../lib/stark/intents';
 import { ruleIntent, type TermIntent } from '../../lib/google/intent-rules';
-import type { Business } from '../../lib/stark/businesses';
+import type { Business, BusinessKey } from '../../lib/stark/businesses';
 import { getGoogleSnapshot } from '../../lib/google';
 import { analyzeLm, rateLmAssets, signupsCount, LM_RULES, LM_SIGNUP_ACTION, type LmAnalysis, type SectionKey, type Group, type CampaignVerdict } from '../../lib/google/lm';
 
@@ -47,7 +47,7 @@ type Params = { s?: string; q?: string; c?: string; k?: string; g?: string; all?
 // landing → Tracking; the UTM builder keeps its own page (?s=utm), opened from Tracking and Opportunities.
 const SECTIONS: { key: SectionKey; label: string; hint: string }[] = [
   { key: 'overview', label: 'Overview', hint: 'Top 5 actions, trends, money split' },
-  { key: 'campaigns', label: 'Campaigns & budget', hint: 'Each campaign on FTR, where to move money' },
+  { key: 'campaigns', label: 'Campaigns & budget', hint: 'Each campaign judged, where to move money' },
   { key: 'keywords', label: 'Wasted spend', hint: 'Searches and keywords to block' },
   { key: 'copy', label: 'Ad copy', hint: 'Every line rated, what to rewrite' },
   { key: 'opportunities', label: 'Opportunities', hint: 'Missing keywords, demand, locations' },
@@ -141,14 +141,14 @@ function Placeholder({ business, title, children }: { business: Business; title:
 
 // The raw LM snapshot is large (search terms, keywords, ads), so the finished analysis is what gets cached.
 // It refreshes when the script sends new data (tag google-gap) or after an hour.
-const loadLm = unstable_cache(async () => {
-  const snap = await getGoogleSnapshot('lm');
+const loadLm = (bk: BusinessKey) => unstable_cache(async () => {
+  const snap = await getGoogleSnapshot(bk);
   if (!snap) return null;
   const info = (snap.tabs.run_info || []).find((r) => String(r.key) === 'signup_action');
   const signupAction = info ? String(info.value) : LM_SIGNUP_ACTION;
   let labels: Record<string, TermIntent> = {};
   let labelNote = '';
-  try { labels = await getIntents('lm'); } catch (e) { labelNote = (e as Error).message; }
+  try { labels = await getIntents(bk); } catch (e) { labelNote = (e as Error).message; }
   // How many of the biggest searches (same list the labelling uses) already have an intent.
   const tab = (snap.tabs.search_terms_90d || []).length ? snap.tabs.search_terms_90d : snap.tabs.search_terms_30d || [];
   const cost: Record<string, number> = {};
@@ -158,16 +158,18 @@ const loadLm = unstable_cache(async () => {
   const a = analyzeLm(snap.tabs, signupAction, labels);
   const landing = analyzeLanding(snap.tabs, a);
   let links: UtmLink[] = [];
-  try { links = await listUtmLinks('lm'); } catch {}
+  try { links = await listUtmLinks(bk); } catch {}
   let market: { list: any[]; fetchedAt: string | null } = { list: [], fetchedAt: null };
-  try { market = await getKeywordTrends('lm'); } catch {}
+  try { market = await getKeywordTrends(bk); } catch {}
   const opps = analyzeOpps(snap.tabs, a, market);
-  const gaps = analyzeGaps(snap.tabs, a, market, BUSINESSES.lm.competitors);
+  const gaps = analyzeGaps(snap.tabs, a, market, BUSINESSES[bk].competitors);
   const charts = analyzeCharts(snap.tabs, a, signupAction);
-  const compSearch = competitorSearches(snap.tabs, a, BUSINESSES.lm.competitors, a.range.termDays);
+  const compSearch = competitorSearches(snap.tabs, a, BUSINESSES[bk].competitors, a.range.termDays);
   const assets = rateLmAssets(snap.tabs).sort((p, q) => q.impressions - p.impressions).slice(0, 800);
   const opps2 = { demand: marketDemand(snap.tabs, a, market), demandFetched: market.fetchedAt, changes: payChanges(snap.tabs), locs: locations(snap.tabs) };
   const alerts = lmAlerts(snap.tabs, a, landing, signupAction, links);
+  const webNames = a.campaigns.filter((c) => c.group === 'Brand' || c.group === 'Non-brand' || c.group === 'Competitor' || c.group === 'PMax').map((c) => c.name);
+  const gapDays = signupGapDays(snap.tabs, signupAction, webNames);
   a.counts.landing = landing.counts.bad + landing.counts.warn;
   a.counts.opportunities = opps.ideas.length;
   a.counts.utm = alerts.filter((x) => x.section === 'utm').length;
@@ -189,18 +191,21 @@ const loadLm = unstable_cache(async () => {
   }).sort((p, q) => q.clicks - p.clicks).slice(0, 25);
   const utm = { campaigns: a.campaigns.map((c) => c.name), pages: utmPages, log };
   a.counts.tracking += alerts.filter((x) => x.section === 'tracking').length;
-  return { receivedAt: snap.receivedAt, generatedAt: snap.generatedAt, signupAction, labelStatus, a, landing, alerts, opps, gaps, opps2, utm, charts, compSearch, assets };
-}, ['lm-google-analysis-v12-seven'], { revalidate: 3600, tags: ['google-gap'] });
+  return { receivedAt: snap.receivedAt, generatedAt: snap.generatedAt, signupAction, gapDays, labelStatus, a, landing, alerts, opps, gaps, opps2, utm, charts, compSearch, assets };
+}, ['lm-google-analysis-v13-gaps', bk], { revalidate: 3600, tags: ['google-gap'] })();
+
+const addDaysIso = (d: string, k: number) => { const t = new Date(d + 'T00:00:00Z'); t.setUTCDate(t.getUTCDate() + k); return t.toISOString().slice(0, 10); };
 
 export default async function LmGoogleView({ business, searchParams }: { business: Business; searchParams: Params }) {
+  const bk = business.key;
   let data;
   try {
-    data = await loadLm();
+    data = await loadLm(bk);
   } catch (e) {
     return <Placeholder business={business} title="Couldn’t read the Google data">{(e as Error).message}</Placeholder>;
   }
   if (!data) {
-    return <Placeholder business={business} title="Waiting for the first data">The LM Google Ads script hasn’t sent anything yet. It exports at 5 AM and 5 PM, or run it once by hand in Google Ads.</Placeholder>;
+    return <Placeholder business={business} title="Waiting for the first data">The {bk === 'checkout' ? 'Checkout' : 'LM'} Google Ads data script hasn’t sent anything yet. It exports at 5 AM and 5 PM, or run it once by hand in Google Ads.</Placeholder>;
   }
   const { a, signupAction } = data;
   const snap = data;
@@ -211,13 +216,13 @@ export default async function LmGoogleView({ business, searchParams }: { busines
   let negs: NegativeChange[] = [];
   let negNote = '';
   if (section === 'keywords' || section === 'competitors') {
-    try { negs = await listNegatives('lm'); } catch (e) { negNote = (e as Error).message; }
+    try { negs = await listNegatives(bk); } catch (e) { negNote = (e as Error).message; }
   }
   // Keywords already sent from Opportunities → Missing keywords (shown as Sent / In the sheet / Added).
   const kwProposed: Record<string, 'sent' | 'sheet' | 'applied'> = {};
   if (section === 'opportunities') {
     try {
-      (await listKeywordAdds('lm')).forEach((k) => {
+      (await listKeywordAdds(bk)).forEach((k) => {
         if (['rejected', 'skipped', 'error'].indexOf(k.status) >= 0) return;
         kwProposed[kwKey(k.campaign, k.adGroup, k.keyword)] = k.status === 'applied' ? 'applied' : k.status === 'awaiting' ? 'sheet' : 'sent';
       });
@@ -226,18 +231,18 @@ export default async function LmGoogleView({ business, searchParams }: { busines
   let urlFixes: UrlFix[] = [];
   let urlNote = '';
   if (section === 'tracking') {
-    try { urlFixes = await listUrlFixes('lm'); } catch (e) { urlNote = (e as Error).message; }
+    try { urlFixes = await listUrlFixes(bk); } catch (e) { urlNote = (e as Error).message; }
   }
   let comp: CompData | null = null;
   if (section === 'competitors') {
     comp = { highlights: [], usps: null, ideas: null, trackerRun: '', note: '' };
-    try { const intel = await getIntelligence('lm'); comp.highlights = recentHighlights(intel); comp.trackerRun = intel.generatedAt; } catch (e) { comp.note = (e as Error).message; }
-    try { comp.usps = await getUsps('lm'); } catch {}
-    try { comp.ideas = await getCompIdeas('lm'); } catch {}
+    try { const intel = await getIntelligence(bk); comp.highlights = recentHighlights(intel); comp.trackerRun = intel.generatedAt; } catch (e) { comp.note = (e as Error).message; }
+    try { comp.usps = await getUsps(bk); } catch {}
+    try { comp.ideas = await getCompIdeas(bk); } catch {}
   }
   // Ideas marked "Not applicable" (live from the database): hidden everywhere on the Opportunities tab.
   let hidden: Dismissed[] = [];
-  try { hidden = await listDismissed('lm'); } catch {}
+  try { hidden = await listDismissed(bk); } catch {}
   const hid = new Set(hidden.map((h) => h.key));
   const shown = (kind: string, key: string) => !hid.has(dismissKey(kind, key));
   const opps: LmOpps | null = data.opps ? {
@@ -257,9 +262,9 @@ export default async function LmGoogleView({ business, searchParams }: { busines
   const locsShown = o2 ? { ...o2.locs, rows: o2.locs.rows.map((r) => (r.move !== 'keep' && !shown('idea', `geo ${r.state} ${r.move}`) ? { ...r, move: 'keep' as const } : r)) } : { rows: [], avgCpf: null, appFree: false };
   const moves = bestMoves(a, gapsShown, changesShown, locsShown, (k) => shown('idea', k));
   if (opps) a.counts.opportunities = moves.length + (gapsShown ? gapsShown.rows.reduce((z, r) => z + r.keywords.length, 0) : 0);
-  const impact = section === 'overview' ? await loadLmImpact().catch(() => null) : null;
-  const savings = section === 'overview' ? await loadSavings(searchParams).catch(() => null) : null;
-  const actions = topActions(a, moves, (k) => shown('idea', k));
+  const impact = section === 'overview' ? await loadLmImpact(bk).catch(() => null) : null;
+  const savings = section === 'overview' ? await loadSavings(searchParams, bk).catch(() => null) : null;
+  const actions = topActions(a, moves, (k) => shown('idea', k), bk);
   const proposedNeg: Record<string, string> = {};
   negs.forEach((nc) => { if (nc.op === 'add' && ['queued', 'awaiting', 'preview', 'applied'].indexOf(nc.status) >= 0) proposedNeg[`${nc.campaign}|${nc.adGroup}|${nc.text}|${nc.matchType}`.toLowerCase()] = nc.status === 'applied' ? 'Added' : 'Sent for approval'; });
   a.counts.overview = actions.length;
@@ -268,7 +273,7 @@ export default async function LmGoogleView({ business, searchParams }: { busines
   a.counts.competitors = data.compSearch ? data.compSearch.rows.filter((x) => x.action !== 'Keep').length : a.counts.competitors;
   const all = searchParams.all === '1';
   const link = (p: Params) => {
-    const q = new URLSearchParams({ b: 'lm' });
+    const q = new URLSearchParams({ b: bk });
     const merged: Params = { s: section, ...p };
     (Object.keys(merged) as (keyof Params)[]).forEach((k) => { const v = merged[k]; if (v) q.set(k, v); });
     return `/google-gap?${q.toString()}`;
@@ -282,14 +287,27 @@ export default async function LmGoogleView({ business, searchParams }: { busines
           <div className="mx-auto flex max-w-7xl flex-wrap items-end justify-between gap-4">
             <div>
               <p className="text-xs font-semibold uppercase tracking-widest text-indigo-600">Google · Search intelligence</p>
-              <h1 className="mt-1 text-2xl font-bold tracking-tight lg:text-3xl">Where Shiprocket LM’s search money works, and where it leaks</h1>
+              <h1 className="mt-1 text-2xl font-bold tracking-tight lg:text-3xl">Where {business.name}’s search money works, and where it leaks</h1>
               <p className="mt-1 text-sm text-slate-600">
                 Google Ads {business.googleCustomerId} · campaigns {day(a.range.start)}–{day(a.range.end)} vs the week before · search terms: last {a.range.termDays} days · keywords and copy: last 30 days · sign-ups = “{signupAction}” · script run {ist(snap.generatedAt || snap.receivedAt)}
               </p>
+              {(() => {
+                const gaps: string[] = ((data as any).gapDays || []).filter((d: string) => d > addDaysIso(a.range.end, -28));
+                if (!gaps.length) return null;
+                const runs: string[][] = [];
+                gaps.forEach((d) => { const last = runs[runs.length - 1]; if (last && addDaysIso(last[last.length - 1], 1) === d) last.push(d); else runs.push([d]); });
+                const txt = runs.map((r) => r.length > 1 ? `${day(r[0])}–${day(r[r.length - 1])}` : day(r[0])).join(', ');
+                const lastGap = gaps[gaps.length - 1];
+                return (
+                  <p role="note" className="mt-2 max-w-4xl rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                    <b>Sign-up tracking gap: {txt}.</b> Google Ads counted almost no sign-ups on these days although spend was normal (a tracking break, not real demand). Sign-ups, cost per sign-up and before/after comparisons that include these days look worse than reality; FTR from BigQuery is not affected. 7-day views are clean again from {day(addDaysIso(lastGap, 8))}, 28-day views from {day(addDaysIso(lastGap, 29))}.
+                  </p>
+                );
+              })()}
             </div>
             <div className="flex max-w-md flex-wrap justify-end gap-1.5">
               <Chip cls="bg-emerald-100 text-emerald-800">● Live Google Ads data</Chip>
-              {a.range.hasFtr ? <Chip cls="bg-emerald-100 text-emerald-800">● First recharge (FTR) from BigQuery</Chip> : <Chip cls="bg-slate-200 text-slate-700">○ First recharge (FTR): waiting for BigQuery</Chip>}
+              {a.range.hasFtr ? <Chip cls="bg-emerald-100 text-emerald-800">● First recharge (FTR) from BigQuery</Chip> : bk === 'checkout' ? <Chip cls="bg-slate-200 text-slate-700">○ Judged on Google Ads sign-ups (paying-merchant data not connected yet)</Chip> : <Chip cls="bg-slate-200 text-slate-700">○ First recharge (FTR): waiting for BigQuery</Chip>}
             </div>
           </div>
         </section>
@@ -300,7 +318,7 @@ export default async function LmGoogleView({ business, searchParams }: { busines
               const on = x.key === section || (section === 'utm' && x.key === 'tracking');
               const c = a.counts[x.key];
               return (
-                <Link key={x.key} href={`/google-gap?b=lm&s=${x.key}`} aria-current={on ? 'page' : undefined}
+                <Link key={x.key} href={`/google-gap?b=${bk}&s=${x.key}`} aria-current={on ? 'page' : undefined}
                   className={`flex min-h-[46px] items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm ${on ? 'border-indigo-600 bg-indigo-600 font-semibold text-white' : 'border-slate-200 bg-white hover:border-indigo-400'}`}>
                   <span>{x.label}<span className={`block text-xs font-normal ${on ? 'text-indigo-100' : 'text-slate-500'}`}>{x.hint}</span></span>
                   {c ? <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${on ? 'bg-white text-indigo-700' : 'bg-orange-100 text-orange-900'}`}>{num(c)}</span> : null}
@@ -313,20 +331,20 @@ export default async function LmGoogleView({ business, searchParams }: { busines
           </nav>
 
           <main className="flex min-w-0 flex-1 flex-col gap-6">
-            <StaleBanner receivedAt={snap.receivedAt} script="Stark-LM-google-ads" />
-            {section !== 'tracking' && <AlertsBanner alerts={data.alerts || []} />}
-            {section === 'overview' && <OverviewV2 a={a} charts={data.charts || null} actions={actions} impact={<>{savings ? <LmSavingsView data={savings.data} note={savings.note} /> : null}{impact ? <LmImpactView impact={impact.impact} note={impact.note} /> : null}</>} />}
+            <StaleBanner receivedAt={snap.receivedAt} script={bk === 'checkout' ? 'Stark-Checkout-google-ads' : 'Stark-LM-google-ads'} />
+            {section !== 'tracking' && <AlertsBanner bk={bk} alerts={data.alerts || []} />}
+            {section === 'overview' && <OverviewV2 bk={bk} a={a} charts={data.charts || null} actions={actions} impact={<>{savings ? <LmSavingsView bk={bk} data={savings.data} note={savings.note} /> : null}{impact ? <LmImpactView bk={bk} impact={impact.impact} note={impact.note} /> : null}</>} />}
             {section === 'campaigns' && <><CampaignsTable a={a} charts={data.charts || null} open={searchParams.c} link={(c) => link({ c })} utmBadge={(c) => <UtmBadge c={c} />} />{searchParams.c ? <AdGroupsCard a={a} name={searchParams.c} close={link({ c: undefined })} /> : null}<Budget a={a} /></>}
-            {section === 'keywords' && <Keywords a={a} params={searchParams} link={link} all={all} negs={negs} negNote={negNote} labelStatus={data.labelStatus} />}
-            {section === 'copy' && <CopyV2 a={a} assets={data.assets || []} />}
-            {section === 'competitors' && <CompetitorsV2 a={a} cs={data.compSearch || null} proposed={proposedNeg} ads={<CompetitorsInner comp={comp} hidden={hidden} part="cards" />} ideas={<CompetitorsInner comp={comp} hidden={hidden} part="ideas" />} />}
-            {section === 'opportunities' && opps && <LmOppsView moves={[]} gaps={gapsShown} demand={o2 ? o2.demand : []} demandFetched={o2 ? o2.demandFetched : null} changes={changesShown} hasChanges={!!o2 && o2.changes.has} locs={locsShown} hidden={hidden} competitors={null} kwProposed={kwProposed} />}
+            {section === 'keywords' && <Keywords bk={bk} a={a} params={searchParams} link={link} all={all} negs={negs} negNote={negNote} labelStatus={data.labelStatus} />}
+            {section === 'copy' && <CopyV2 bk={bk} a={a} assets={data.assets || []} />}
+            {section === 'competitors' && <CompetitorsV2 bk={bk} a={a} cs={data.compSearch || null} proposed={proposedNeg} ads={<CompetitorsInner bk={bk} comp={comp} hidden={hidden} part="cards" />} ideas={<CompetitorsInner bk={bk} comp={comp} hidden={hidden} part="ideas" />} />}
+            {section === 'opportunities' && opps && <LmOppsView bk={bk} moves={[]} gaps={gapsShown} demand={o2 ? o2.demand : []} demandFetched={o2 ? o2.demandFetched : null} changes={changesShown} hasChanges={!!o2 && o2.changes.has} locs={locsShown} hidden={hidden} competitors={null} kwProposed={kwProposed} />}
             {section === 'utm' && data.utm && (
               <Card title="UTM builder" sub="Make the tracking link for a new campaign. It uses the same source and medium values as the existing data, names the campaign the way the account does, and adds utm_term={keyword} for Search, so sign-ups and first recharges are credited to the right campaign and keyword from day one.">
-                <UtmBuilder business="lm" campaigns={data.utm.campaigns} pages={data.utm.pages} log={data.utm.log} />
+                <UtmBuilder business={bk} campaigns={data.utm.campaigns} pages={data.utm.pages} log={data.utm.log} />
               </Card>
             )}
-            {section === 'tracking' && <><AlertsBanner alerts={data.alerts || []} full /><TrackingTop a={a} />{data.landing ? <Landing a={a} l={data.landing} fixes={urlFixes} note={urlNote} /> : null}<details className="rounded-2xl border border-slate-200 bg-white p-5"><summary className="cursor-pointer text-lg font-bold">Tracking details and one-click UTM fixes</summary><div className="mt-4 flex flex-col gap-6"><Tracking a={a} fixes={urlFixes} /></div></details><div className="flex justify-end"><Link href="/google-gap?b=lm&s=utm" className="inline-flex min-h-[44px] items-center rounded-lg bg-indigo-600 px-4 text-sm font-bold text-white hover:bg-indigo-700">+ Make a tracking link (UTM builder)</Link></div></>}
+            {section === 'tracking' && <><AlertsBanner bk={bk} alerts={data.alerts || []} full /><TrackingTop a={a} />{data.landing ? <Landing bk={bk} a={a} l={data.landing} fixes={urlFixes} note={urlNote} /> : null}<details className="rounded-2xl border border-slate-200 bg-white p-5"><summary className="cursor-pointer text-lg font-bold">Tracking details and one-click UTM fixes</summary><div className="mt-4 flex flex-col gap-6"><Tracking bk={bk} a={a} fixes={urlFixes} /></div></details><div className="flex justify-end"><Link href={`/google-gap?b=${bk}&s=utm`} className="inline-flex min-h-[44px] items-center rounded-lg bg-indigo-600 px-4 text-sm font-bold text-white hover:bg-indigo-700">+ Make a tracking link (UTM builder)</Link></div></>}
           </main>
         </div>
       </div>
@@ -337,7 +355,7 @@ export default async function LmGoogleView({ business, searchParams }: { busines
 
 // ---------------- alerts ----------------
 
-function AlertsBanner({ alerts, full }: { alerts: LmAlert[]; full?: boolean }) {
+function AlertsBanner({ alerts, full, bk = 'lm' }: { alerts: LmAlert[]; full?: boolean; bk?: BusinessKey }) {
   if (!alerts.length) return full ? <p className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">No alerts: sign-ups, UTMs, BigQuery and landing pages look normal in the latest data.</p> : null;
   const bad = alerts.filter((x) => x.severity === 'bad');
   const shown = full ? alerts : alerts.slice(0, 4);
@@ -348,12 +366,12 @@ function AlertsBanner({ alerts, full }: { alerts: LmAlert[]; full?: boolean }) {
         {shown.map((x) => (
           <li key={x.key} className="text-sm">
             <span className={`mr-2 inline-block rounded px-1.5 py-0.5 text-[11px] font-bold ${x.severity === 'bad' ? 'bg-red-600 text-white' : 'bg-amber-500 text-white'}`}>{x.severity === 'bad' ? 'Action' : 'Check'}</span>
-            <Link href={`/google-gap?b=lm&s=${x.section}`} className="font-semibold underline-offset-2 hover:underline">{x.title}</Link>
+            <Link href={`/google-gap?b=${bk}&s=${x.section}`} className="font-semibold underline-offset-2 hover:underline">{x.title}</Link>
             <span className="block text-slate-700">{x.detail}</span>
           </li>
         ))}
       </ul>
-      {!full && alerts.length > shown.length ? <Link href="/google-gap?b=lm&s=tracking" className="mt-2 inline-block text-sm font-semibold text-indigo-800 underline">See all {alerts.length} in Tracking health</Link> : null}
+      {!full && alerts.length > shown.length ? <Link href={`/google-gap?b=${bk}&s=tracking`} className="mt-2 inline-block text-sm font-semibold text-indigo-800 underline">See all {alerts.length} in Tracking health</Link> : null}
       <p className="mt-2 text-xs text-slate-600">Checked on every data run (5 AM and 5 PM). New alerts are emailed if ALERT_EMAILS is set in the data script.</p>
     </section>
   );
@@ -364,14 +382,19 @@ function AlertsBanner({ alerts, full }: { alerts: LmAlert[]; full?: boolean }) {
 
 type CompData = { highlights: Highlight[]; usps: UspResult | null; ideas: CompIdeasResult | null; trackerRun: string; note: string };
 
-function CompetitorsInner({ comp, hidden, part }: { comp: CompData | null; hidden: Dismissed[]; part: 'cards' | 'ideas' }) {
+function CompetitorsInner({ comp, hidden, part, bk = 'lm' }: { comp: CompData | null; hidden: Dismissed[]; part: 'cards' | 'ideas'; bk?: BusinessKey }) {
   if (part === 'ideas') {
-    return comp && comp.highlights.length ? <CompIdeas business="lm" initial={comp.ideas} trackerRun={comp.trackerRun} hiddenKeys={hidden.filter((h) => h.kind === 'comp').map((h) => h.key)} /> : <Empty>Ideas need competitor ads in the tracker first.</Empty>;
+    return comp && comp.highlights.length ? <CompIdeas business={bk} initial={comp.ideas} trackerRun={comp.trackerRun} hiddenKeys={hidden.filter((h) => h.kind === 'comp').map((h) => h.key)} /> : <Empty>Ideas need competitor ads in the tracker first.</Empty>;
   }
   const ideas = comp && comp.ideas ? comp.ideas.ideas : [];
   return (
     <>
         {comp && comp.note ? <p className="text-sm text-red-700">Competitor tracker: {comp.note}</p> : null}
+        {comp && comp.trackerRun && Date.now() - Date.parse(comp.trackerRun) > 10 * 86400000 ? (
+          <p role="note" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+            <b>The competitor tracker last ran {ist(comp.trackerRun)}</b> ({Math.floor((Date.now() - Date.parse(comp.trackerRun)) / 86400000)} days ago), so newer rival ads are missing here. It is a separate app (sr-ad-intelligence); restart its weekly run to refresh this section.
+          </p>
+        ) : null}
         {comp && comp.highlights.length ? (
           <div className="grid grid-cols-1 gap-3 xl:grid-cols-3">
             {comp.highlights.map((h) => {
@@ -420,7 +443,7 @@ function CompetitorsInner({ comp, hidden, part }: { comp: CompData | null; hidde
                       <ol className="mt-1 flex flex-col gap-1 text-sm">
                         {u.usps.map((x, i) => <li key={i}><span className="mr-1 rounded bg-slate-100 px-1 text-[10px] font-bold text-slate-700">{x.theme}</span>{x.summary}{x.isNew ? <span className="ml-1 text-[10px] font-bold text-orange-700">NEW</span> : null}</li>)}
                       </ol>
-                    ) : <a href="/competitors?b=lm" className="text-xs text-indigo-800 underline">Write USPs in Competitor View →</a>}
+                    ) : <a href={`/competitors?b=${bk}`} className="text-xs text-indigo-800 underline">Write USPs in Competitor View →</a>}
                   </div>
                   {(() => {
                     const ids = h.ads.map((ad) => ad.id);
@@ -436,8 +459,8 @@ function CompetitorsInner({ comp, hidden, part }: { comp: CompData | null; hidde
               );
             })}
           </div>
-        ) : comp && !comp.note ? <Empty>No competitor ads in the tracker for LM yet.</Empty> : null}
-        {comp && comp.usps ? <p className="mt-2 text-xs text-slate-500">USPs written {new Date(comp.usps.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}. Refresh them in <a href="/competitors?b=lm" className="underline">Competitor View</a>.</p> : null}
+        ) : comp && !comp.note ? <Empty>No competitor ads in the tracker for this business yet.</Empty> : null}
+        {comp && comp.usps ? <p className="mt-2 text-xs text-slate-500">USPs written {new Date(comp.usps.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}. Refresh them in <a href={`/competitors?b=${bk}`} className="underline">Competitor View</a>.</p> : null}
     </>
   );
 }
@@ -447,7 +470,7 @@ function CompetitorsInner({ comp, hidden, part }: { comp: CompData | null; hidde
 const HEALTH_LABEL: Record<string, string> = { ok: 'Loads', broken: 'Broken', 'utm-dropped': 'Drops UTM', slow: 'Slow', blocked: 'Blocked our check', error: 'Check failed', unchecked: 'Not checked' };
 const HEALTH_CLS: Record<string, string> = { ok: 'bg-emerald-100 text-emerald-800', broken: 'bg-red-100 text-red-800', 'utm-dropped': 'bg-red-100 text-red-800', slow: 'bg-amber-100 text-amber-900', blocked: 'bg-slate-100 text-slate-600', error: 'bg-amber-100 text-amber-900', unchecked: 'bg-slate-50 text-slate-500' };
 
-function Landing({ a, l, fixes, note }: { a: LmAnalysis; l: LandingAnalysis; fixes: UrlFix[]; note: string }) {
+function Landing({ a, l, fixes, note, bk = 'lm' }: { a: LmAnalysis; l: LandingAnalysis; fixes: UrlFix[]; note: string; bk?: BusinessKey }) {
   const proposed: Record<string, string> = {};
   fixes.forEach((f) => {
     if (['rejected', 'skipped', 'error'].indexOf(f.status) >= 0) return;
@@ -487,7 +510,7 @@ function Landing({ a, l, fixes, note }: { a: LmAnalysis; l: LandingAnalysis; fix
     <>
       <Card title="Do now" sub="The changes worth the most, biggest first. Tick and send: they go to the Approvals sheet and change nothing until someone types Yes.">
         {note ? <p className="text-sm text-red-700">{note}</p> : null}
-        {rows.length ? <UrlFixPicker business="lm" rows={rows} proposed={proposed} initial={5} /> : <Empty>Nothing to fix right now.</Empty>}
+        {rows.length ? <UrlFixPicker business={bk} rows={rows} proposed={proposed} initial={5} /> : <Empty>Nothing to fix right now.</Empty>}
       </Card>
 
       {team.length ? (
@@ -630,7 +653,7 @@ function AdGroupsCard({ a, name, close }: { a: LmAnalysis; name: string; close: 
   );
 }
 
-function Keywords({ a, params, link, all, negs, negNote, labelStatus }: { a: LmAnalysis; params: Params; link: (p: Params) => string; all: boolean; negs: NegativeChange[]; negNote: string; labelStatus: { total: number; labelled: number; note: string } }) {
+function Keywords({ a, params, link, all, negs, negNote, labelStatus, bk = 'lm' }: { bk?: BusinessKey;  a: LmAnalysis; params: Params; link: (p: Params) => string; all: boolean; negs: NegativeChange[]; negNote: string; labelStatus: { total: number; labelled: number; note: string } }) {
   // Negatives are proposed for Search campaigns only (PMax and App don't take keyword negatives here).
   const searchCamp = (c: string) => { const x = a.campaigns.find((k) => k.name === c); return !x || x.channel === 'SEARCH'; };
   const proposed: Record<string, string> = {};
@@ -661,7 +684,7 @@ function Keywords({ a, params, link, all, negs, negNote, labelStatus }: { a: LmA
           </Link>
         ))}
       </div>
-      {labelStatus.note ? <p className="text-xs text-amber-800">Intent labels unavailable: {labelStatus.note}</p> : <IntentLabeler business="lm" total={labelStatus.total} labelled={labelStatus.labelled} />}
+      {labelStatus.note ? <p className="text-xs text-amber-800">Intent labels unavailable: {labelStatus.note}</p> : <IntentLabeler business={bk} total={labelStatus.total} labelled={labelStatus.labelled} />}
       <p className="text-xs text-slate-500">Search terms: last {D} days{a.range.hasRecent ? ', with the last 30 days alongside' : ''} · keywords: last 30 days · enabled campaigns and ad groups · {num(T.covered)} search terms covering {inr(T.termSpend)} (the script sends the top searches by spend) · {num(K.count)} keywords.</p>
 
       {k === 'wasted' && (
@@ -669,7 +692,7 @@ function Keywords({ a, params, link, all, negs, negNote, labelStatus }: { a: LmA
           sub={`Over ${D} days: ${LM_RULES.termMinClicks}+ clicks, at least ${inr(LM_RULES.termMinWaste)} and ${LM_RULES.termWasteRatio}× their campaign’s cost per sign-up, zero sign-ups${a.range.hasRecent ? ', and still spending in the last 30 days' : ''}${T.labelled ? ', and low intent (login, tracking, not a customer)' : ', and not a seller, price or competitor search'}. For login, tracking and not-a-customer searches, sign-ups don’t count (they never recharge), so ₹${LM_RULES.termMinWaste}+ and ${LM_RULES.termMinClicks}+ clicks is enough. Terms already added as negatives are left out. Total ${inr(T.wastedCost)} (about ${inr((T.wastedCost * 7) / D)} a week).`}
           right={T.wasted.length ? <CopyButton label="Copy as [exact] negatives" text={T.wasted.map((x) => `[${x.term}]`).join('\n')} note="Review, then paste into the campaign's negative keywords" /> : null}>
           {T.wasted.length ? (
-            <NegativePicker business="lm" proposed={proposed} cap={all ? 1000 : 25} days={D} search initialQuery={params.q || ''}
+            <NegativePicker business={bk} proposed={proposed} cap={all ? 1000 : 25} days={D} search initialQuery={params.q || ''}
               rows={T.wasted.filter((x) => searchCamp(x.campaign)).map((x) => termRow(x, !signupsCount(x.intent) ? `${x.intent === 'tracking' ? 'Parcel tracking' : x.intent === 'existing_user' ? 'Login (existing users)' : 'Not a customer'}: ${Math.round(x.signups)} sign-ups that never recharge` : `${/shiprocket|ship rocket/.test(x.term) ? 'Brand search, likely existing users. ' : ''}No sign-ups · campaign ${cps(x.campaignCps)} per sign-up`))} />
           ) : <Empty>No search term crosses the line this month.</Empty>}
         </Card>
@@ -705,7 +728,7 @@ function Keywords({ a, params, link, all, negs, negNote, labelStatus }: { a: LmA
                   <div className="mt-5 border-t border-slate-200 pt-4">
                     <p className="mb-2 text-sm font-semibold">Block as a phrase negative, campaign by campaign</p>
                     <p className="mb-3 text-xs text-slate-600">A phrase negative blocks <b>every</b> search containing the word in that campaign. Left out: campaigns where the word is part of your own keywords, or appears in a seller, price, competitor, brand or personal-parcel search there.</p>
-                    {negRows.length ? <NegativePicker business="lm" proposed={proposed} cap={all ? 1000 : 20} days={D} rows={negRows} /> : <Empty>Every campaign where these words spend also uses them in its own keywords, so none is offered as a negative.</Empty>}
+                    {negRows.length ? <NegativePicker business={bk} proposed={proposed} cap={all ? 1000 : 20} days={D} rows={negRows} /> : <Empty>Every campaign where these words spend also uses them in its own keywords, so none is offered as a negative.</Empty>}
                   </div>
                 </>
               ) : <Empty>No word with real spend and zero sign-ups.</Empty>}
@@ -729,7 +752,7 @@ function Keywords({ a, params, link, all, negs, negNote, labelStatus }: { a: LmA
               sub={`${g.about} ${num(g.terms)} searches · ${inr(g.cost)} · ${num(g.signups)} sign-ups · ${cps(g.cps)} per sign-up (all web: ${cps(a.totals.cps)}).`}
               right={<Chip cls={g.relevance === 'high' ? 'bg-emerald-100 text-emerald-800' : g.relevance === 'medium' ? 'bg-sky-100 text-sky-900' : g.relevance === 'low' ? 'bg-red-100 text-red-800' : 'bg-slate-100 text-slate-600'}>{g.relevance ? `${g.relevance} intent` : 'not labelled'}</Chip>}>
               {g.relevance === 'low' ? (
-                <NegativePicker business="lm" proposed={proposed} cap={10} days={D}
+                <NegativePicker business={bk} proposed={proposed} cap={10} days={D}
                   rows={g.top.filter((x) => searchCamp(x.campaign) && (x.signups < 0.5 || !signupsCount(x.intent))).map((x) => termRow(x, signupsCount(x.intent) ? g.label : `${g.label}: sign-ups here never recharge`))} />
               ) : (
                 <Table head={['Search term', 'Campaign', 'Cost', 'Clicks', 'Sign-ups', 'Cost/sign-up']} numFrom={2}>
@@ -794,8 +817,8 @@ function Keywords({ a, params, link, all, negs, negNote, labelStatus }: { a: LmA
         </Card>
       )}
 
-      <Card title="Negatives sent for approval" sub="Status from the “STARK apply” script in the LM account. Each one needs a Yes in the “Negatives” tab of the LM sheet before it goes live. Undo proposes removing it again.">
-        {negNote ? <p className="text-sm text-amber-800">{negNote}</p> : <NegativesLog initial={negs} />}
+      <Card title="Negatives sent for approval" sub={`Status from the “STARK apply” script in the ${bk === 'checkout' ? 'Checkout' : 'LM'} account. Each one needs a Yes in the “Negatives” tab of the ${bk === 'checkout' ? 'Checkout' : 'LM'} approvals sheet before it goes live. Undo proposes removing it again.`}>
+        {negNote ? <p className="text-sm text-amber-800">{negNote}</p> : <NegativesLog initial={negs} business={bk} />}
       </Card>
     </>
   );
@@ -868,7 +891,7 @@ function Budget({ a }: { a: LmAnalysis }) {
   );
 }
 
-function Tracking({ a, fixes = [] }: { a: LmAnalysis; fixes?: UrlFix[] }) {
+function Tracking({ a, fixes = [], bk = 'lm' }: { a: LmAnalysis; fixes?: UrlFix[]; bk?: BusinessKey }) {
   // Campaigns with a UTM fix already on its way (sent, in the sheet or applied).
   const proposed: Record<string, string> = {};
   fixes.forEach((f) => { if (f.kind === 'utm' && ['rejected', 'skipped', 'error'].indexOf(f.status) < 0 && !proposed[f.campaign]) proposed[f.campaign] = f.status === 'applied' ? 'applied' : f.status === 'awaiting' ? 'in the Approvals sheet' : 'sent for approval'; });
@@ -884,7 +907,7 @@ function Tracking({ a, fixes = [] }: { a: LmAnalysis; fixes?: UrlFix[] }) {
               <h2 className="font-semibold">{c.title}</h2>
               <p className="text-sm text-slate-600">{c.detail}</p>
               {c.rows && c.rows.some((r) => r.fix || r.note) ? (
-                <UtmFixRows business="lm" rows={c.rows} proposed={proposed} />
+                <UtmFixRows business={bk} rows={c.rows} proposed={proposed} />
               ) : c.rows && c.rows.length ? (
                 <dl className="mt-2 divide-y divide-slate-100 text-sm">
                   {c.rows.map((r, j) => (

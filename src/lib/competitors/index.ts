@@ -26,5 +26,6 @@ async function build(key: BusinessKey): Promise<CachedIntelligence> {
 const cached: Record<BusinessKey, () => Promise<CachedIntelligence>> = {
   lm: unstable_cache(() => build('lm'), ['competitor-intelligence-v2-lm'], { revalidate: 6 * 60 * 60, tags: ['competitor-intelligence'] }),
   quick: unstable_cache(() => build('quick'), ['competitor-intelligence-v2-quick'], { revalidate: 6 * 60 * 60, tags: ['competitor-intelligence'] }),
+  checkout: unstable_cache(() => build('checkout'), ['competitor-intelligence-v2-checkout'], { revalidate: 6 * 60 * 60, tags: ['competitor-intelligence'] }),
 };
 export const getIntelligence = (key: BusinessKey) => cached[key]();

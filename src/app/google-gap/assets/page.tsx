@@ -21,7 +21,7 @@ export const maxDuration = 60;
 export default async function AssetRewritesPage({ searchParams }: { searchParams: { b?: string } }) {
   const business = currentBusiness(searchParams.b);
   const head = <StarkHeader business={business} path="/google-gap/assets" />;
-  const isLm = business.key === 'lm';
+  const isLm = business.key === 'lm' || business.key === 'checkout';
 
   const notes: string[] = [];
   let offers: Offer[] = [];
@@ -59,7 +59,7 @@ export default async function AssetRewritesPage({ searchParams }: { searchParams
       {head}
       <main className="mx-auto flex max-w-6xl flex-col gap-6 p-6 text-slate-900 lg:p-8">
         <header className="flex flex-col gap-1">
-          <Link href={isLm ? '/google-gap?b=lm&s=copy' : '/google-gap'} className="text-sm font-medium text-slate-600 underline underline-offset-2">← {isLm ? 'LM Google · Ad copy' : 'Google Keywords Gap & Wasted Spend'}</Link>
+          <Link href={isLm ? `/google-gap?b=${business.key}&s=copy` : '/google-gap'} className="text-sm font-medium text-slate-600 underline underline-offset-2">← {isLm ? `${business.key === 'checkout' ? 'Checkout' : 'LM'} Google · Ad copy` : 'Google Keywords Gap & Wasted Spend'}</Link>
           <h1 className="text-3xl font-semibold tracking-tight">{isLm ? 'Rewrite Low ad lines with Claude' : 'Rewrite Low assets with Claude'}</h1>
           <p className="max-w-3xl text-sm text-slate-600">
             {isLm
@@ -69,7 +69,7 @@ export default async function AssetRewritesPage({ searchParams }: { searchParams
           {notes.map((n) => <p key={n} className="text-xs text-amber-800">{n}</p>)}
         </header>
 
-        <StaleBanner receivedAt={receivedAt} script={isLm ? 'Stark-LM-google-ads' : undefined} />
+        <StaleBanner receivedAt={receivedAt} script={isLm ? (business.key === 'checkout' ? 'Stark-Checkout-google-ads' : 'Stark-LM-google-ads') : undefined} />
 
         <OffersPanel business={business.key} initial={offers} />
 

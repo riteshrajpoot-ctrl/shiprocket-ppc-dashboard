@@ -76,7 +76,7 @@ function Placeholder({ title, children, business, }: { title: string; children: 
 export default async function GoogleGapPage({ searchParams }: { searchParams: { b?: string; t?: string; low?: string; all?: string; s?: string; c?: string; k?: string; g?: string; p?: string; from?: string; to?: string; bf?: string; bt?: string; af?: string; at?: string; sc?: string } }) {
   const business = currentBusiness(searchParams.b);
   // LM has its own Search-focused view (keywords, search terms, copy, auctions).
-  if (business.key === 'lm') return <LmGoogleView business={business} searchParams={searchParams} />;
+  if (business.key === 'lm' || business.key === 'checkout') return <LmGoogleView business={business} searchParams={searchParams} />;
 
   const h = headers();
   const base = `${h.get('x-forwarded-proto') || 'https'}://${h.get('host')}`;

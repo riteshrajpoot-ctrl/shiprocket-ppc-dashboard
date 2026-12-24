@@ -74,7 +74,7 @@ export default function NegativePicker({ business, rows: rawRows, proposed, cap 
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Could not send the negatives');
-      setMsg(`${json.length} negative${json.length === 1 ? '' : 's'} sent for approval${json.length < chosen.length ? ` (${chosen.length - json.length} were already proposed)` : ''}. At its next hourly run the “STARK apply” script adds them to the “Approvals” tab of the LM sheet. Type Yes to add each one.`);
+      setMsg(`${json.length} negative${json.length === 1 ? '' : 's'} sent for approval${json.length < chosen.length ? ` (${chosen.length - json.length} were already proposed)` : ''}. At its next hourly run the “STARK apply” script adds them to the “${(business === 'lm' || business === 'checkout') ? 'Negatives' : 'Approvals'}” tab of the ${business === 'checkout' ? 'Checkout' : business === 'lm' ? 'LM' : 'Quick'} approvals sheet. Type Yes to add each one.`);
       setPicked({}); setConfirming(false);
       router.refresh();
     } catch (e) {
@@ -118,7 +118,7 @@ export default function NegativePicker({ business, rows: rawRows, proposed, cap 
             {chosen.map((r) => <li key={rowKey(r)} className="border-b border-slate-100 p-2"><b>{fmt(r)}</b> → {r.campaign}{r.adGroup ? ` › ${r.adGroup}` : ' (whole campaign)'}</li>)}
           </ul>
           <p className="text-xs text-slate-600">
-            Nothing changes in Google Ads yet. Each one waits in the sheet tab “{business === 'lm' ? 'Negatives' : 'Approvals'}” until someone types Yes. Exact [..] blocks only that search; phrase “..” blocks every search containing those words, so check phrase negatives carefully.
+            Nothing changes in Google Ads yet. Each one waits in the sheet tab “{(business === 'lm' || business === 'checkout') ? 'Negatives' : 'Approvals'}” until someone types Yes. Exact [..] blocks only that search; phrase “..” blocks every search containing those words, so check phrase negatives carefully.
           </p>
           {err && <p className="text-sm text-red-700">{err}</p>}
           <div className="flex gap-2">

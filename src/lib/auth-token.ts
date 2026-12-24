@@ -2,7 +2,7 @@
 // 1) ppc_auth  = who this browser belongs to: name + work email given at login (30 days, no password)
 // 2) stark_dev = this name on this computer is approved by the admin (until the end of today, India time),
 //    so every person re-confirms daily and a "No" in the usage sheet locks them out by the next day at the latest.
-export type Token = { k: 'pw' | 'dev'; n?: string; nm?: string; d?: string; exp: number };   // n = work email, nm = name
+export type Token = { k: 'pw' | 'dev'; n?: string; nm?: string; d?: string; p?: string; exp: number };   // n = work email, nm = name, p = panels (dev pass)
 
 function secret(): string {
   const s = process.env.STARK_SESSION_SECRET || (process.env.STARK_INGEST_KEY ? process.env.STARK_INGEST_KEY + '|session' : '');
@@ -43,3 +43,13 @@ export function endOfTodayIST(): number {
 // dev renamed 23 Dec so day passes handed out before the lock ("open") stop working at once.
 export const COOKIE = { pw: 'ppc_auth', dev: 'stark_dev2' };
 export const cookieOpts = (maxAgeSec: number) => ({ httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax' as const, maxAge: maxAgeSec, path: '/' });
+
+// Panels (23 Dec): which parts of STARK a person may open. Picked per person + computer in the Devices tab:
+// "All" | "LM + Quick" | "Checkout" | "LM" | "Quick". Stored and carried as a comma list, e.g. "lm,quick".
+export const PANELS = ['lm', 'quick', 'checkout'] as const;
+export function parsePanels(v: string | null | undefined): string[] {
+  const t = String(v || '').toLowerCase();
+  if (!t.trim()) return [];
+  if (/\ball\b/.test(t)) return [...PANELS];
+  return PANELS.filter((k) => new RegExp('\\b' + k + '\\b').test(t));
+}

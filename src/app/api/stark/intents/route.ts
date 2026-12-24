@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { revalidateTag } from 'next/cache';
-import { businessByKey } from '../../../../lib/stark/businesses';
+import { businessByKey, type BusinessKey } from '../../../../lib/stark/businesses';
 import { getGoogleSnapshot } from '../../../../lib/google';
 import { getIntents, labelTerms, ruleIntent } from '../../../../lib/stark/intents';
 
@@ -10,7 +10,7 @@ export const maxDuration = 60;
 const TOP = 1500; // the biggest searches by spend get labelled; the long tail costs little
 
 // The searches worth labelling: biggest 90-day (or 30-day) spend first, one entry per search text.
-async function topTerms(b: 'lm' | 'quick'): Promise<string[]> {
+async function topTerms(b: BusinessKey): Promise<string[]> {
   const snap = await getGoogleSnapshot(b);
   if (!snap) return [];
   const tab = (snap.tabs.search_terms_90d || []).length ? snap.tabs.search_terms_90d : snap.tabs.search_terms_30d || [];
@@ -19,7 +19,7 @@ async function topTerms(b: 'lm' | 'quick'): Promise<string[]> {
   return Object.keys(cost).sort((a, c) => cost[c] - cost[a]).slice(0, TOP);
 }
 
-async function status(b: 'lm' | 'quick') {
+async function status(b: BusinessKey) {
   const [terms, known] = await Promise.all([topTerms(b), getIntents(b)]);
   const done = terms.filter((t) => known[t] || ruleIntent(t)).length;
   return { total: terms.length, labelled: done, remaining: terms.length - done, terms, known };

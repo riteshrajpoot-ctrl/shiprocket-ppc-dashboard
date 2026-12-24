@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { addCheckIn, checkInsAfter, cleanDevice, deviceLabel, deviceStatus, setDeviceDecisions } from '../../../../lib/stark/usage-log';
+import { addCheckIn, checkInsAfter, cleanDevice, deviceAccess, deviceLabel, setDeviceDecisions } from '../../../../lib/stark/usage-log';
 import { COOKIE, cookieOpts, endOfTodayIST, readToken, signToken } from '../../../../lib/auth-token';
 
 // The person is whoever logged in on this browser (work email in the signed login cookie), never a typed name.
@@ -11,11 +11,12 @@ async function whoIsIt(req: Request): Promise<{ email: string; name: string }> {
 }
 
 // Approved (or approval not switched on yet): give this browser today's pass, which the middleware checks on every page.
-async function withPass(res: NextResponse, status: string, name: string, device: string) {
+// The pass carries the panels this person may open (LM, Quick, Checkout); the middleware enforces them.
+async function withPass(res: NextResponse, status: string, name: string, device: string, panels: string[]) {
   if (status === 'rejected') { res.cookies.set(COOKIE.pw, '', cookieOpts(0)); res.cookies.set(COOKIE.dev, '', cookieOpts(0)); }
-  if (status === 'approved' || status === 'open') {
+  if (status === 'approved' && panels.length) {
     const exp = endOfTodayIST();
-    res.cookies.set(COOKIE.dev, await signToken({ k: 'dev', n: name, d: device, exp }), cookieOpts(Math.max(60, Math.floor((exp - Date.now()) / 1000))));
+    res.cookies.set(COOKIE.dev, await signToken({ k: 'dev', n: name, d: device, p: panels.join(','), exp }), cookieOpts(Math.max(60, Math.floor((exp - Date.now()) / 1000))));
   }
   return res;
 }
@@ -27,17 +28,17 @@ const keyOk = (req: Request) => {
   return !!key && key.length >= 16 && req.headers.get('x-stark-key') === key;
 };
 
-// POST /api/stark/checkin  { business: 'lm'|'quick', page, device }  -> logged silently on the first visit each day (and per business).
+// POST /api/stark/checkin  { business: 'lm'|'quick'|'checkout', page, device }  -> logged silently on the first visit each day (and per business).
 // Answers with the computer's approval status: approved/open = come in; pending = wait for the admin; rejected = no.
 export async function POST(req: Request) {
   try {
     const body = await req.json().catch(() => ({}));
     const who = await whoIsIt(req);
-    const business = body.business === 'lm' ? 'lm' : 'quick';
+    const business = body.business === 'lm' ? 'lm' : body.business === 'checkout' ? 'checkout' : 'quick';
     const device = cleanDevice(body.device);
     const row = await addCheckIn(who.name, who.email, business, body.page, device, deviceLabel(req.headers.get('user-agent') || ''));
-    const status = await deviceStatus(who.email, device);
-    return withPass(NextResponse.json({ ok: true, row, status }), status, who.email, device);
+    const { status, panels } = await deviceAccess(who.email, device);
+    return withPass(NextResponse.json({ ok: true, row, status, panels }), status, who.email, device, panels);
   } catch (e: any) {
     return NextResponse.json({ error: e?.message || 'Could not save' }, { status: 400 });
   }
@@ -50,8 +51,8 @@ export async function GET(req: Request) {
   if (u.searchParams.get('status')) {
     try {
       const who = await whoIsIt(req), device = cleanDevice(u.searchParams.get('device'));
-      const status = await deviceStatus(who.email, device);
-      return withPass(NextResponse.json({ status }), status, who.email, device);
+      const { status, panels } = await deviceAccess(who.email, device);
+      return withPass(NextResponse.json({ status, panels }), status, who.email, device, panels);
     } catch (e: any) {
       return NextResponse.json({ error: e?.message || 'Could not check' }, { status: 400 });
     }
@@ -61,7 +62,7 @@ export async function GET(req: Request) {
   return NextResponse.json({ rows: await checkInsAfter(after) });
 }
 
-// PUT /api/stark/checkin  (header x-stark-key)  { decisions: [{ key: 'email|device', decision: 'Yes'|'No', at }] }  -> from the sheet's Devices tab
+// PUT /api/stark/checkin  (header x-stark-key)  { decisions: [{ key: 'email|device', decision: 'Yes'|'No', at, panels }] }  -> from the sheet's Devices tab
 export async function PUT(req: Request) {
   if (!keyOk(req)) return NextResponse.json({ error: 'Wrong or missing key' }, { status: 401 });
   const body = await req.json().catch(() => ({}));

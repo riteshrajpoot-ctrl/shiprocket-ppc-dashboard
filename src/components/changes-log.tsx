@@ -19,7 +19,7 @@ const short = (c: string) => c.replace(/^sr_quick_/i, '');
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }) : '');
 
 // Every ad-copy change sent from STARK, its status from the "STARK apply" script, and Undo / Cancel.
-export default function ChangesLog({ initial }: { initial: Change[] }) {
+export default function ChangesLog({ initial, business = 'lm' }: { initial: Change[]; business?: string }) {
   const [busy, setBusy] = useState(0);
   const [error, setError] = useState('');
   const router = useRouter();
@@ -32,7 +32,7 @@ export default function ChangesLog({ initial }: { initial: Change[] }) {
     try { window.localStorage.setItem('stark_name', by); } catch {}
     setBusy(id); setError('');
     try {
-      const res = await fetch('/api/stark/changes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, id, by }) });
+      const res = await fetch('/api/stark/changes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, id, by, b: business }) });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Could not do that');
       router.refresh();

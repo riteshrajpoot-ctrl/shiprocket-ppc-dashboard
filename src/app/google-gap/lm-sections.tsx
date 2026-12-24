@@ -34,19 +34,19 @@ const Insight = ({ children }: { children: React.ReactNode }) => <p className="m
 export type TopAction = { key: string; kind: string; title: string; why: string; impact: string; cta: string; href: string };
 const KIND_COLOR: Record<string, string> = { 'What changed': 'text-orange-300', Budget: 'text-red-300', 'Save money': 'text-red-300', 'Missing keywords': 'text-emerald-300', Location: 'text-sky-300', 'New campaign': 'text-violet-300', Fix: 'text-amber-300', Grow: 'text-emerald-300' };
 
-export function topActions(a: LmAnalysis, moves: Move[], shown: (key: string) => boolean): TopAction[] {
-  const out: TopAction[] = moves.map((m) => ({ key: m.key, kind: m.kind, title: m.title, why: m.why, impact: m.impact, cta: m.cta, href: m.href.startsWith('#') ? `/google-gap?b=lm&s=opportunities${m.href}` : m.href }));
+export function topActions(a: LmAnalysis, moves: Move[], shown: (key: string) => boolean, bk: string = 'lm'): TopAction[] {
+  const out: TopAction[] = moves.map((m) => ({ key: m.key, kind: m.kind, title: m.title, why: m.why, impact: m.impact, cta: m.cta, href: m.href.startsWith('#') ? `/google-gap?b=${bk}&s=opportunities${m.href}` : m.href.replace('b=lm', `b=${bk}`) }));
   const SECTION_ALIAS: Record<string, string> = { impact: 'overview', budget: 'campaigns', landing: 'tracking' };
   a.fixes.slice().sort((p, q) => q.perWeek - p.perWeek).forEach((f) => {
     const key = 'fix|' + f.title;
     const camp = (f.title.match(/(SR[_A-Za-z0-9'\/-]+|Sok_[_A-Za-z0-9'\/-]+)/) || [])[1];
     if (out.length >= 5 || !shown(key) || out.some((x) => x.title === f.title || (camp && (x.title + ' ' + x.why).includes(camp)))) return;
-    out.push({ key, kind: f.kind === 'save' ? 'Save money' : f.kind === 'grow' ? 'Grow' : 'Fix', title: f.title, why: f.detail, impact: f.kind === 'save' ? `save ≈ ${inr(f.perWeek)}/week` : f.kind === 'grow' ? 'more FTR' : 'fix tracking', cta: 'Open', href: `/google-gap?b=lm&s=${SECTION_ALIAS[f.section] || f.section}` });
+    out.push({ key, kind: f.kind === 'save' ? 'Save money' : f.kind === 'grow' ? 'Grow' : 'Fix', title: f.title, why: f.detail, impact: f.kind === 'save' ? `save ≈ ${inr(f.perWeek)}/week` : f.kind === 'grow' ? 'more FTR' : 'fix tracking', cta: 'Open', href: `/google-gap?b=${bk}&s=${SECTION_ALIAS[f.section] || f.section}` });
   });
   return out.slice(0, 5);
 }
 
-export function OverviewV2({ a, charts, actions, impact }: { a: LmAnalysis; charts: LmCharts | null; actions: TopAction[]; impact: React.ReactNode }) {
+export function OverviewV2({ a, charts, actions, impact, bk = 'lm' }: { a: LmAnalysis; charts: LmCharts | null; actions: TopAction[]; impact: React.ReactNode; bk?: string }) {
   // Money split over the FTR window: spend, FTR and cost per FTR per group (web campaigns only).
   const groups: Record<string, { spend: number; ftr: number; signups: number }> = {};
   a.campaigns.filter((c) => c.group !== 'App').forEach((c) => { const g = groups[c.group] || (groups[c.group] = { spend: 0, ftr: 0, signups: 0 }); g.spend += c.ftrSpend; g.ftr += c.ftr || 0; g.signups += c.ftrSignups; });
@@ -75,7 +75,7 @@ export function OverviewV2({ a, charts, actions, impact }: { a: LmAnalysis; char
                 <div className="col-span-2 flex items-start md:col-span-1">
                   <div className="flex gap-1.5">
                     <Link href={x.href} className="inline-flex min-h-[36px] items-center rounded-lg bg-orange-500 px-3 text-xs font-bold text-white hover:bg-orange-600">{x.cta}</Link>
-                    <span className="[&_button]:border-slate-600 [&_button]:bg-transparent [&_button]:text-slate-300 [&_button:hover]:bg-slate-700"><NotApplicable business="lm" kind="idea" itemKey={x.key} label={x.title} small /></span>
+                    <span className="[&_button]:border-slate-600 [&_button]:bg-transparent [&_button]:text-slate-300 [&_button:hover]:bg-slate-700"><NotApplicable business={bk as any} kind="idea" itemKey={x.key} label={x.title} small /></span>
                   </div>
                 </div>
               </li>
@@ -156,7 +156,7 @@ const THEMES: { theme: string; re: RegExp }[] = [
   { theme: 'Free / no minimum', re: /(free|no minimum|zero|no fee)/i },
   { theme: 'Trust (sellers, brands)', re: /(trusted|sellers|brands|merchants|lakh|#1|leading)/i },
 ];
-export function CopyV2({ a, assets }: { a: LmAnalysis; assets: LmAsset[] }) {
+export function CopyV2({ a, assets, bk = 'lm' }: { a: LmAnalysis; assets: LmAsset[]; bk?: string }) {
   const rated = assets.filter((x) => x.impressions > 0);
   const totalImpr = rated.reduce((z, x) => z + x.impressions, 0);
   const lowImpr = rated.filter((x) => x.rating === 'Low').reduce((z, x) => z + x.impressions, 0);
@@ -172,7 +172,7 @@ export function CopyV2({ a, assets }: { a: LmAnalysis; assets: LmAsset[] }) {
           <p className="text-xl font-bold">{num(a.copy.counts.Low || 0)} Low lines take {totalImpr ? Math.round((lowImpr / totalImpr) * 100) : 0}% of your ad impressions</p>
           <p className="mt-1 text-sm text-slate-300">Each headline and description is rated against the other lines of its ad group: sign-ups per 1,000 impressions, last 30 days. Low = under half the ad group’s rate, Best = 1.5× or more.</p>
         </div>
-        <Link href="/google-gap/assets?b=lm" className="inline-flex min-h-[44px] items-center rounded-lg bg-orange-500 px-4 text-sm font-bold text-white hover:bg-orange-600">Rewrite Low lines with Claude →</Link>
+        <Link href={`/google-gap/assets?b=${bk}`} className="inline-flex min-h-[44px] items-center rounded-lg bg-orange-500 px-4 text-sm font-bold text-white hover:bg-orange-600">Rewrite Low lines with Claude →</Link>
       </section>
 
       {themes.length ? (
@@ -245,7 +245,7 @@ export function auctionScopes(rows: Record<string, any>[], week: string) {
 const ACTION_CLS: Record<string, string> = { Block: 'bg-red-100 text-red-800', Move: 'bg-violet-100 text-violet-800', Improve: 'bg-indigo-100 text-indigo-800', 'Lower bid': 'bg-amber-100 text-amber-900', Keep: 'bg-emerald-100 text-emerald-800' };
 const ACTION_LABEL: Record<string, string> = { Block: 'Block this search', Move: 'Move to Competitors campaign', Improve: 'Keep · fix ad & page', 'Lower bid': 'Lower bid', Keep: 'Keep' };
 
-export function CompetitorsV2({ a, cs, proposed, ads, ideas }: { a: LmAnalysis; cs: CompSearches | null; proposed: Record<string, string>; ads: React.ReactNode; ideas: React.ReactNode }) {
+export function CompetitorsV2({ a, cs, proposed, ads, ideas, bk = 'lm' }: { a: LmAnalysis; cs: CompSearches | null; proposed: Record<string, string>; ads: React.ReactNode; ideas: React.ReactNode; bk?: string }) {
   const C = a.competitors;
   const scopes = auctionScopes(C.auctions as any, C.auctionWeek);
   const blockRows: NegRow[] = cs ? cs.rows.filter((x) => x.action === 'Block').map((x) => ({ campaign: x.campaign, adGroup: x.adGroup, text: x.term, matchType: 'EXACT', cost: x.cost, signups: x.signups, clicks: x.clicks, reason: x.why, detail: `matched [${x.keyword}] ${x.matchType.toLowerCase()}`, tag: x.leak ? 'Leak' : 'Wrong intent' })) : [];
@@ -303,7 +303,7 @@ export function CompetitorsV2({ a, cs, proposed, ads, ideas }: { a: LmAnalysis; 
                         <span className={`rounded-full px-2 py-0.5 text-xs font-extrabold ${ACTION_CLS[x.action]}`}>{ACTION_LABEL[x.action]}</span>
                         <span className="mt-1 block text-xs font-semibold text-slate-800 [overflow-wrap:anywhere]">{x.where}</span>
                         <span className="mt-0.5 block text-xs text-slate-500">{x.why}</span>
-                        {x.action === 'Block' ? <a href="#comp-block" className="mt-1 inline-block text-xs font-bold text-indigo-800 underline">Tick it below to block →</a> : x.action === 'Improve' ? <Link href="/google-gap?b=lm&s=copy" className="mt-1 inline-block text-xs font-bold text-indigo-800 underline">Open Ad copy →</Link> : null}
+                        {x.action === 'Block' ? <a href="#comp-block" className="mt-1 inline-block text-xs font-bold text-indigo-800 underline">Tick it below to block →</a> : x.action === 'Improve' ? <Link href={`/google-gap?b=${bk}&s=copy`} className="mt-1 inline-block text-xs font-bold text-indigo-800 underline">Open Ad copy →</Link> : null}
                       </td>
                     </tr>
                   ))}
@@ -313,7 +313,7 @@ export function CompetitorsV2({ a, cs, proposed, ads, ideas }: { a: LmAnalysis; 
             {blockRows.length ? (
               <div id="comp-block" className="mt-5 scroll-mt-20 rounded-xl border-2 border-red-200 bg-red-50/40 p-4">
                 <p className="mb-2 font-bold">Block these {blockRows.length} searches in the campaign › ad group where they matched</p>
-                <NegativePicker business="lm" proposed={proposed} cap={40} days={cs.days} rows={blockRows} search />
+                <NegativePicker business={bk as any} proposed={proposed} cap={40} days={cs.days} rows={blockRows} search />
               </div>
             ) : null}
           </>

@@ -1,3 +1,4 @@
+import type { BusinessKey } from '../../lib/stark/businesses';
 import Link from 'next/link';
 import { getGoogleSnapshot } from '../../lib/google';
 import { computeLmImpact, type LmImpact, type Week } from '../../lib/google/lm-impact';
@@ -18,12 +19,12 @@ const rate = (v: number | null) => (v === null ? '—' : v.toFixed(1));
 const td = 'px-2 py-2 align-top';
 const tdn = 'px-2 py-2 text-right align-top';
 
-export async function loadLmImpact(): Promise<{ impact: LmImpact | null; note: string }> {
+export async function loadLmImpact(bk: BusinessKey = 'lm'): Promise<{ impact: LmImpact | null; note: string }> {
   try {
-    const snap = await getGoogleSnapshot('lm');
-    if (!snap) return { impact: null, note: 'No LM Google data yet.' };
+    const snap = await getGoogleSnapshot(bk);
+    if (!snap) return { impact: null, note: 'No Google data yet.' };
     const info = (snap.tabs.run_info || []).find((r) => String(r.key) === 'signup_action');
-    const [negs, copy] = await Promise.all([listNegatives('lm', 1000), listChanges('lm', 500)]);
+    const [negs, copy] = await Promise.all([listNegatives(bk, 1000), listChanges(bk, 500)]);
     return { impact: computeLmImpact(snap.tabs, negs, copy, info ? String(info.value) : LM_SIGNUP_ACTION), note: '' };
   } catch (e) {
     return { impact: null, note: (e as Error).message };
@@ -55,15 +56,15 @@ const STATE: Record<string, { label: string; cls: string }> = {
   undone: { label: 'Undone', cls: 'bg-slate-100 text-slate-600' },
 };
 
-export default function LmImpactView({ impact, note, compact = false }: { impact: LmImpact | null; note: string; compact?: boolean }) {
+export default function LmImpactView({ impact, note, compact = false, bk = 'lm' }: { impact: LmImpact | null; note: string; compact?: boolean; bk?: string }) {
   if (!impact) return <p className="rounded-lg bg-amber-50 p-4 text-sm text-amber-900">Impact can’t be shown yet{note ? `: ${note}` : '.'}</p>;
   const T = impact.totals;
   if (!T.negativesLive && !T.copyLive) {
     return (
       <section className="rounded-xl border border-slate-200 bg-white p-5 text-sm text-slate-700">
-        <h2 className="text-lg font-semibold text-slate-900">Impact of STARK changes · Shiprocket LM</h2>
+        <h2 className="text-lg font-semibold text-slate-900">Impact of STARK changes · {bk === 'checkout' ? 'Shiprocket Checkout' : 'Shiprocket LM'}</h2>
         <p className="mt-1">Nothing approved yet. Once negatives or new ad lines are approved and live, this shows what they saved and how the campaigns did the week after.</p>
-        <p className="mt-2"><Link className="font-medium text-indigo-700 underline" href="/google-gap?b=lm&s=keywords">Pick negatives</Link> · <Link className="font-medium text-indigo-700 underline" href="/google-gap/assets?b=lm">Rewrite Low ad lines</Link></p>
+        <p className="mt-2"><Link className="font-medium text-indigo-700 underline" href={`/google-gap?b=${bk}&s=keywords`}>Pick negatives</Link> · <Link className="font-medium text-indigo-700 underline" href={`/google-gap/assets?b=${bk}`}>Rewrite Low ad lines</Link></p>
       </section>
     );
   }
@@ -74,7 +75,7 @@ export default function LmImpactView({ impact, note, compact = false }: { impact
     <div className="flex flex-col gap-6">
       <section className="rounded-xl border border-emerald-300 bg-white p-5">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-lg font-semibold">Impact of STARK changes · Shiprocket LM Google</h2>
+          <h2 className="text-lg font-semibold">Impact of STARK changes · {bk === 'checkout' ? 'Shiprocket Checkout' : 'Shiprocket LM'} Google</h2>
           <p className="text-xs text-slate-500">Data up to {day(impact.asOf)}</p>
         </div>
         <div className="mt-3 grid grid-cols-2 gap-3 xl:grid-cols-4">
@@ -171,7 +172,7 @@ export default function LmImpactView({ impact, note, compact = false }: { impact
               </tbody>
             </table>
           </div>
-          {compact && impact.negatives.length > list.length ? <p className="mt-2 text-sm"><Link className="text-indigo-700 underline" href="/google-gap?b=lm&s=impact">All {impact.negatives.length} negatives</Link></p> : null}
+          {compact && impact.negatives.length > list.length ? <p className="mt-2 text-sm"><Link className="text-indigo-700 underline" href={`/google-gap?b=${bk}&s=impact`}>All {impact.negatives.length} negatives</Link></p> : null}
         </section>
       ) : null}
 

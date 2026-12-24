@@ -18,7 +18,7 @@ const LABEL: Record<string, string> = {
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }) : '');
 
 // Every negative proposed from STARK, its status from the "STARK apply" script, and Undo / Cancel.
-export default function NegativesLog({ initial }: { initial: Neg[] }) {
+export default function NegativesLog({ initial, business = 'lm' }: { initial: Neg[]; business?: string }) {
   const [busy, setBusy] = useState(0);
   const [error, setError] = useState('');
   const [all, setAll] = useState(false);
@@ -32,7 +32,7 @@ export default function NegativesLog({ initial }: { initial: Neg[] }) {
     try { window.localStorage.setItem('stark_name', by); } catch {}
     setBusy(id); setError('');
     try {
-      const res = await fetch('/api/stark/negatives', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, id, by }) });
+      const res = await fetch('/api/stark/negatives', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, id, by, b: business }) });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Failed');
       router.refresh();

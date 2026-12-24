@@ -91,10 +91,11 @@ export async function recordResults(business: BusinessKey, results: { id: number
 }
 
 // Undo = a new change that swaps the text back.
-export async function undoChange(id: number, by: string): Promise<AdChange> {
+export async function undoChange(id: number, by: string, business?: string): Promise<AdChange> {
   const sql = db();
   await ensure(sql);
   const rows = (await sql`SELECT * FROM stark_ad_changes WHERE id = ${id}`) as any[];
+  if (rows.length && business && rows[0].business !== business) throw new Error('Not found in this business');
   if (!rows.length) throw new Error('Change not found');
   const c = toChange(rows[0]);
   if (c.status !== 'applied') throw new Error('Only applied changes can be undone');
@@ -105,8 +106,9 @@ export async function undoChange(id: number, by: string): Promise<AdChange> {
 
 // Withdraw a proposal that hasn't reached the sheet yet, or clear a finished-but-unapplied one.
 // Once a change is in the sheet, it's decided there (type No to reject it).
-export async function cancelChange(id: number): Promise<void> {
+export async function cancelChange(id: number, business?: string): Promise<void> {
   const sql = db();
   await ensure(sql);
-  await sql`DELETE FROM stark_ad_changes WHERE id = ${id} AND status IN ('queued', 'preview', 'error', 'skipped', 'rejected')`;
+  if (business) await sql`DELETE FROM stark_ad_changes WHERE id = ${id} AND business = ${business} AND status IN ('queued', 'preview', 'error', 'skipped', 'rejected')`;
+  else await sql`DELETE FROM stark_ad_changes WHERE id = ${id} AND status IN ('queued', 'preview', 'error', 'skipped', 'rejected')`;
 }

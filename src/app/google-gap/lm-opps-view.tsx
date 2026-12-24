@@ -44,7 +44,7 @@ const MOVE: Record<LocRow['move'], { label: string; cls: string }> = {
   raise: { label: 'Raise bid +10%', cls: 'bg-emerald-100 text-emerald-800' }, lower: { label: 'Lower bid −10%', cls: 'bg-red-100 text-red-800' }, keep: { label: 'Keep', cls: 'bg-slate-100 text-slate-600' },
 };
 
-export default function LmOppsView({ moves, gaps, demand, demandFetched, changes, hasChanges, locs, hidden, competitors, kwProposed }: {
+export default function LmOppsView({ bk = 'lm', moves, gaps, demand, demandFetched, changes, hasChanges, locs, hidden, competitors, kwProposed }: { bk?: string; 
   moves: Move[]; gaps: LmGaps | null; demand: DemandTheme[]; demandFetched: string | null; changes: PayChange[]; hasChanges: boolean;
   locs: { rows: LocRow[]; avgCpf: number | null; appFree: boolean }; hidden: HiddenItem[]; competitors: React.ReactNode | null; kwProposed?: Record<string, 'sent' | 'sheet' | 'applied'>;
 }) {
@@ -52,7 +52,7 @@ export default function LmOppsView({ moves, gaps, demand, demandFetched, changes
     <div className="flex flex-col gap-6">
       <div className="rounded-2xl border border-slate-200 bg-white px-5 py-4">
         <p className="text-xs font-semibold uppercase tracking-wider text-indigo-600">Google · Opportunities</p>
-        <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 lg:text-3xl">Where LM can win more paying sellers next</h1>
+        <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 lg:text-3xl">Where {bk === 'checkout' ? 'Checkout can win more merchants' : 'LM can win more paying sellers'} next</h1>
         <p className="mt-1 text-sm text-slate-600">Short answers, refreshed every week. Every idea is judged on first recharge (FTR), not only sign-ups.</p>
         <p className="mt-1 text-xs text-slate-500"><b className="text-slate-700">✕ Not applicable</b> on any idea hides it for good: you pick a reason, and STARK never suggests it, or the same idea reworded, again. Undo from “Hidden” at the bottom.</p>
       </div>
@@ -74,7 +74,7 @@ export default function LmOppsView({ moves, gaps, demand, demandFetched, changes
                 <p className="text-sm font-bold text-emerald-300">{m.impact}</p>
                 <div className="mt-auto flex flex-wrap items-center gap-2">
                   <a href={m.href} className="inline-flex min-h-[40px] items-center rounded-lg bg-orange-500 px-3.5 text-sm font-bold text-white hover:bg-orange-600">{m.cta}</a>
-                  <span className="[&_button]:border-slate-600 [&_button]:bg-transparent [&_button]:text-slate-300 [&_button:hover]:bg-slate-700"><NotApplicable business="lm" kind="idea" itemKey={m.key} label={m.title} /></span>
+                  <span className="[&_button]:border-slate-600 [&_button]:bg-transparent [&_button]:text-slate-300 [&_button:hover]:bg-slate-700"><NotApplicable business={bk as any} kind="idea" itemKey={m.key} label={m.title} /></span>
                 </div>
               </article>
             ))}
@@ -87,7 +87,7 @@ export default function LmOppsView({ moves, gaps, demand, demandFetched, changes
       <Block id="gaps" n={1} title="Missing keywords in your ad groups"
         sub={<>Each keyword only joins a campaign of its own theme (a courier keyword only a Courier campaign). <b>Your search term</b> = already brought sign-ups through another keyword’s match; <b>Keyword Planner</b> = a search you never showed for. Shown only when the estimated cost per FTR is at or below the Non-brand average{gaps && gaps.nbAvg ? ` (${inr(gaps.nbAvg)})` : ''}. Action: add as exact keywords; the ad group’s ads already fit.</>}>
         {gaps && gaps.rows.length ? (
-          <GapKeywordTable gaps={gaps} proposed={kwProposed || {}} />
+          <GapKeywordTable gaps={gaps} proposed={kwProposed || {}} business={bk} />
         ) : <Waiting>{gaps ? gaps.note : 'Waiting for the weekly Keyword Planner run.'}</Waiting>}
         {gaps && gaps.notWorth.length ? <p className="mt-2 text-xs text-slate-500"><b>Checked, not worth it</b> (above the Non-brand average): {gaps.notWorth.map((k) => `${k.keyword} (${inr(k.estCpf)})`).join(' · ')}</p> : null}
       </Block>
@@ -124,8 +124,8 @@ export default function LmOppsView({ moves, gaps, demand, demandFetched, changes
                 <p className="text-xs text-indigo-700">{c.keywords.map((k) => `${k.keyword} (${num(k.avg)}${k.growth !== null ? `, ${pct(k.growth)}` : ''})`).join(' · ')}</p>
                 <p className="text-xs"><b>{num(c.searches)}</b> seller searches/mo</p>
                 <div className="mt-auto flex flex-wrap gap-2">
-                  <Link href={`/google-gap?b=lm&s=utm&type=SR_NB&theme=${encodeURIComponent(c.name.split(' ')[0])}&format=Exact`} className="inline-flex min-h-[36px] items-center rounded-lg border border-indigo-600 px-3 text-xs font-bold text-indigo-800 hover:bg-indigo-50">Make its tracking link</Link>
-                  <NotApplicable business="lm" kind="idea" itemKey={'campaign ' + c.name} label={`New campaign: ${c.name}`} />
+                  <Link href={`/google-gap?b=${bk}&s=utm&type=SR_NB&theme=${encodeURIComponent(c.name.split(' ')[0])}&format=Exact`} className="inline-flex min-h-[36px] items-center rounded-lg border border-indigo-600 px-3 text-xs font-bold text-indigo-800 hover:bg-indigo-50">Make its tracking link</Link>
+                  <NotApplicable business={bk as any} kind="idea" itemKey={'campaign ' + c.name} label={`New campaign: ${c.name}`} />
                 </div>
               </article>
             ))}
@@ -134,7 +134,7 @@ export default function LmOppsView({ moves, gaps, demand, demandFetched, changes
       </Block>
 
       {/* 5 · what changed in who pays */}
-      <Block id="changes" n={5} title="What changed in who reaches FTR" right={<span className="text-xs text-slate-500">Each group vs its own last 12 weeks · BigQuery</span>}
+      <Block id="changes" n={4} title="What changed in who reaches FTR" right={<span className="text-xs text-slate-500">Each group vs its own last 12 weeks · BigQuery</span>}
         sub="Shows a group only when its sign-up → FTR % moved 15% or more against its own usual level. No fixed comparisons such as brand vs non-brand, so this block is empty when nothing changed.">
         {!hasChanges ? <Waiting>Arrives with data script v16 (it adds the 12-week comparison and the drill-down).</Waiting> : changes.length ? (
           <div className="flex flex-col gap-4">
@@ -152,7 +152,7 @@ export default function LmOppsView({ moves, gaps, demand, demandFetched, changes
                       </div>
                     ))}
                     <p className="text-[11px] text-slate-500">{c.src}</p>
-                    <div><NotApplicable business="lm" kind="idea" itemKey={c.key} label={c.title} small /></div>
+                    <div><NotApplicable business={bk as any} kind="idea" itemKey={c.key} label={c.title} small /></div>
                   </div>
                   <div className="flex flex-col gap-3">
                     <p className="text-sm leading-relaxed text-slate-800">{c.so}</p>
@@ -192,7 +192,7 @@ export default function LmOppsView({ moves, gaps, demand, demandFetched, changes
       </Block>
 
       {/* 6 · top 15 locations */}
-      <Block id="locations" n={6} title="Top 15 locations" right={<span className="text-xs text-slate-500">Last 28 days · FTR by billing state (BigQuery) · spend from Google Ads, app campaigns excluded</span>}
+      <Block id="locations" n={5} title="Top 15 locations" right={<span className="text-xs text-slate-500">Last 28 days · FTR by billing state (BigQuery) · spend from Google Ads, app campaigns excluded</span>}
         sub={<>Ranked by first recharges. A bid move shows only when a state’s cost per FTR is 25% better or worse than the average of these states{locs.avgCpf ? <> (<b>{inr(locs.avgCpf)}</b>)</> : ''}.{!locs.appFree ? ' Until data script v16 runs, spend still includes app campaigns, so cost per FTR is too high.' : ''}</>}>
         {locs.rows.length ? (
           <div className="overflow-x-auto">
@@ -212,7 +212,7 @@ export default function LmOppsView({ moves, gaps, demand, demandFetched, changes
                       <td className="border-b border-slate-100 p-2 text-right">{r.avgFirst ? inr(r.avgFirst) : '—'}</td>
                       <td className="border-b border-slate-100 p-2 text-right text-slate-600">{r.spend ? inr(r.spend) : '—'}</td>
                       <td className={`border-b border-slate-100 p-2 text-right font-bold ${r.move === 'raise' ? 'text-emerald-700' : r.move === 'lower' ? 'text-red-700' : ''}`}>{r.costPerFtr ? inr(r.costPerFtr) : '—'}</td>
-                      <td className="border-b border-slate-100 p-2"><div className="flex flex-wrap items-center gap-1.5"><span className={`rounded-full px-2 py-0.5 text-xs font-bold ${MOVE[r.move].cls}`}>{MOVE[r.move].label}</span>{r.move !== 'keep' ? <NotApplicable business="lm" kind="idea" itemKey={`geo ${r.state} ${r.move}`} label={`${MOVE[r.move].label} in ${r.state}`} small /> : null}</div></td>
+                      <td className="border-b border-slate-100 p-2"><div className="flex flex-wrap items-center gap-1.5"><span className={`rounded-full px-2 py-0.5 text-xs font-bold ${MOVE[r.move].cls}`}>{MOVE[r.move].label}</span>{r.move !== 'keep' ? <NotApplicable business={bk as any} kind="idea" itemKey={`geo ${r.state} ${r.move}`} label={`${MOVE[r.move].label} in ${r.state}`} small /> : null}</div></td>
                     </tr>
                   );
                 })}
@@ -226,7 +226,7 @@ export default function LmOppsView({ moves, gaps, demand, demandFetched, changes
       {/* 7 · competitors: now its own section */}
       {competitors ? <Block n={7} title="Competitors this week" right={<span className="text-xs text-slate-500">Meta + Google + YouTube ad libraries</span>}>{competitors}</Block> : null}
 
-      <HiddenList business="lm" items={hidden} />
+      <HiddenList business={bk as any} items={hidden} />
     </div>
   );
 }

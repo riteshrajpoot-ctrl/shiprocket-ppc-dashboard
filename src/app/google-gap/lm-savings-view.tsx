@@ -1,3 +1,4 @@
+import type { BusinessKey } from '../../lib/stark/businesses';
 import Link from 'next/link';
 import { listNegatives } from '../../lib/stark/negatives';
 import { listChanges } from '../../lib/stark/changes';
@@ -24,9 +25,9 @@ type Data = {
   compare: Compare; bf: string; bt: string; af: string; at: string; scope: 'changed' | 'web'; changedCount: number;
 };
 
-export async function loadSavings(params: SavingsParams): Promise<{ data: Data | null; note: string }> {
+export async function loadSavings(params: SavingsParams, bk: BusinessKey = 'lm'): Promise<{ data: Data | null; note: string }> {
   try {
-    const [negs, copy, range] = await Promise.all([listNegatives('lm', 2000), listChanges('lm', 1000), historyRange('lm')]);
+    const [negs, copy, range] = await Promise.all([listNegatives(bk, 2000), listChanges(bk, 1000), historyRange(bk)]);
     const yesterday = istDay(new Date(Date.now() - 86400000).toISOString());
     const end = range ? range.last : yesterday;
     const applied = negs.filter((x) => x.status === 'applied' && x.appliedAt).map((x) => istDay(x.appliedAt as string))
@@ -46,7 +47,9 @@ export async function loadSavings(params: SavingsParams): Promise<{ data: Data |
     const period = savingsForPeriod(negs, checks, copy, from, to);
 
     // Before vs after: defaults are the 14 days before the first change vs the latest 14 days.
+    // "After" never starts before the first change (23 Dec: with the first change 8 days ago, the latest 14 days overlapped "before").
     let af = addDays(end, -13), at = end;
+    if (firstChange && firstChange > af && firstChange <= end) af = firstChange;
     let bt = firstChange ? addDays(firstChange, -1) : addDays(af, -1);
     let bf = addDays(bt, -13);
     if (isDate(params.af) && isDate(params.at) && (params.af as string) <= (params.at as string)) { af = params.af as string; at = params.at as string; }
@@ -57,7 +60,7 @@ export async function loadSavings(params: SavingsParams): Promise<{ data: Data |
     const changedList = Object.keys(changed);
     const scope: 'changed' | 'web' = params.sc === 'web' || !changedList.length ? 'web' : 'changed';
     const days = (a: string, b: string) => Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / 86400000) + 1;
-    const [before, after] = await Promise.all([getDaily('lm', bf, bt), getDaily('lm', af, at)]);
+    const [before, after] = await Promise.all([getDaily(bk, bf, bt), getDaily(bk, af, at)]);
     const compare = compareRanges(before, after, days(bf, bt), days(af, at), scope === 'changed' ? changedList : null);
     return { data: { end, historyFrom: range ? range.first : null, firstChange, period, periodKey, compare, bf, bt, af, at, scope, changedCount: changedList.length }, note: '' };
   } catch (e) {
@@ -84,12 +87,12 @@ function Row({ label, b, a, f, fmt, goodUp }: { label: string; b: RangeTotals; a
   );
 }
 
-export default function LmSavingsView({ data, note }: { data: Data | null; note: string }) {
+export default function LmSavingsView({ data, note, bk = 'lm' }: { data: Data | null; note: string; bk?: string }) {
   if (!data) return <p className="rounded-lg bg-amber-50 p-4 text-sm text-amber-900">Savings report can’t be shown yet{note ? `: ${note}` : '.'}</p>;
   const P = data.period;
   const C = data.compare;
   const chip = (key: string, label: string) => (
-    <Link key={key} href={`/google-gap?b=lm&s=impact&p=${key}`} className={`rounded-full border px-3 py-1.5 text-sm ${data.periodKey === key ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-slate-300 bg-white'}`}>{label}</Link>
+    <Link key={key} href={`/google-gap?b=${bk}&s=impact&p=${key}`} className={`rounded-full border px-3 py-1.5 text-sm ${data.periodKey === key ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-slate-300 bg-white'}`}>{label}</Link>
   );
   const input = 'rounded-md border border-slate-300 px-2 py-1 text-sm';
   return (
@@ -104,7 +107,7 @@ export default function LmSavingsView({ data, note }: { data: Data | null; note:
         </div>
         {(
           <form method="get" action="/google-gap" className="mt-3 flex flex-wrap items-end gap-2 text-sm">
-            <input type="hidden" name="b" value="lm" /><input type="hidden" name="s" value="impact" /><input type="hidden" name="p" value="custom" />
+            <input type="hidden" name="b" value={bk} /><input type="hidden" name="s" value="impact" /><input type="hidden" name="p" value="custom" />
             <label className="flex flex-col text-xs text-slate-600">From<input type="date" name="from" defaultValue={P.from} className={input} /></label>
             <label className="flex flex-col text-xs text-slate-600">To<input type="date" name="to" defaultValue={P.to} className={input} /></label>
             <button type="submit" className="min-h-[34px] rounded-md bg-emerald-600 px-3 font-semibold text-white">Show custom dates</button>
@@ -146,9 +149,9 @@ export default function LmSavingsView({ data, note }: { data: Data | null; note:
 
       <section className="rounded-xl border border-slate-200 bg-white p-5">
         <h2 className="text-lg font-semibold">Before vs after</h2>
-        <p className="text-sm text-slate-600">Pick any two date ranges. Default: the 14 days before the first STARK change vs the latest 14 days. Ranges of different lengths are also compared per day.</p>
+        <p className="text-sm text-slate-600">Pick any two date ranges. Default: the 14 days before the first STARK change vs the latest 14 days (or every day since the first change, if that is shorter). Ranges of different lengths are also compared per day.</p>
         <form method="get" action="/google-gap" className="mt-3 flex flex-wrap items-end gap-2 text-sm">
-          <input type="hidden" name="b" value="lm" /><input type="hidden" name="s" value="impact" /><input type="hidden" name="p" value={data.periodKey} />
+          <input type="hidden" name="b" value={bk} /><input type="hidden" name="s" value="impact" /><input type="hidden" name="p" value={data.periodKey} />
           {data.periodKey === 'custom' ? <><input type="hidden" name="from" value={P.from} /><input type="hidden" name="to" value={P.to} /></> : null}
           <fieldset className="flex flex-wrap items-end gap-2 rounded-md border border-slate-200 p-2"><legend className="px-1 text-xs font-semibold text-slate-600">Before</legend>
             <input type="date" name="bf" defaultValue={data.bf} className={input} aria-label="Before from" /><span className="text-slate-500">to</span><input type="date" name="bt" defaultValue={data.bt} className={input} aria-label="Before to" />

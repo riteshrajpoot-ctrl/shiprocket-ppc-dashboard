@@ -34,5 +34,6 @@ async function load(b: BusinessKey): Promise<GoogleSnapshot | null> {
 const cached: Record<BusinessKey, () => Promise<GoogleSnapshot | null>> = {
   lm: unstable_cache(() => load('lm'), ['google-gap-v1-lm'], { revalidate: 3600, tags: ['google-gap'] }),
   quick: unstable_cache(() => load('quick'), ['google-gap-v1-quick'], { revalidate: 3600, tags: ['google-gap'] }),
+  checkout: unstable_cache(() => load('checkout'), ['google-gap-v1-checkout'], { revalidate: 3600, tags: ['google-gap'] }),
 };
 export const getGoogleSnapshot = (b: BusinessKey) => cached[b]();

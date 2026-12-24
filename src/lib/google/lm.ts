@@ -252,10 +252,10 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION, l
   const settings: Record<string, Row> = {};
   t('campaign_settings').forEach((r) => { settings[s(r.campaign)] = r; });
 
-  type Acc = { name: string; channel: string; spend: number; conv: number; signups: number; pSpend: number; pSignups: number; other: Record<string, number> };
+  type Acc = { name: string; channel: string; spend: number; conv: number; signups: number; signupsAll: number; pSpend: number; pSignups: number; other: Record<string, number> };
   const acc: Record<string, Acc> = {};
   const get = (name: string, channel?: string) => {
-    if (!acc[name]) acc[name] = { name, channel: channel || s(settings[name] && settings[name].channel), spend: 0, conv: 0, signups: 0, pSpend: 0, pSignups: 0, other: {} };
+    if (!acc[name]) acc[name] = { name, channel: channel || s(settings[name] && settings[name].channel), spend: 0, conv: 0, signups: 0, signupsAll: 0, pSpend: 0, pSignups: 0, other: {} };
     if (channel && !acc[name].channel) acc[name].channel = channel;
     return acc[name];
   };
@@ -270,7 +270,7 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION, l
     const name = s(r.campaign);
     if (!acc[name]) return;
     if (isSignup(r.conversion_action)) {
-      if (inCur(d)) acc[name].signups += n(r.conversions);
+      if (inCur(d)) { acc[name].signups += n(r.conversions); acc[name].signupsAll += n(r.all_conversions); }
       else if (inPrev(d)) acc[name].pSignups += n(r.conversions);
     } else if (inCur(d) && n(r.conversions) > 0) {
       const o = acc[name].other;
@@ -465,6 +465,11 @@ export function analyzeLm(tabs: Tabs, signupAction: string = LM_SIGNUP_ACTION, l
     let why = 'In line with its group.';
     const web = WEB_GROUPS.indexOf(g) >= 0;
     if (!web) { verdict = 'Keep'; why = g === 'App' ? 'App campaign: judged on app sign-ups in the app view, not here.' : 'Not a web sign-up campaign.'; }
+    else if (a.signups < 1 && a.signupsAll >= 5 && a.spend >= 1000) {
+      // 23 Dec: e.g. SR_NB_Shipping_AI_Max — sign-ups happen (all conversions) but the campaign's own goals leave the action out.
+      verdict = 'Check tracking';
+      why = `Google sees ${Math.round(a.signupsAll).toLocaleString('en-IN')} sign-ups here but counts 0 as conversions: this campaign's goals leave out the sign-up action, so Smart Bidding doesn't aim for sign-ups${otherTotal > 0 ? ` (it counts ${Math.round(otherTotal).toLocaleString('en-IN')} "${other[0].action}" instead)` : ''}. Add the Sign-ups goal in the campaign's settings, unless this is on purpose.`;
+    }
     else if (otherTotal > Math.max(5, a.signups * 0.5) && otherTotal > a.signups) {
       verdict = 'Check tracking';
       why = `Counts ${Math.round(otherTotal).toLocaleString('en-IN')} "${other[0].action}" conversions vs ${Math.round(a.signups)} sign-ups, so Google bids for that, not sign-ups. Fine only if that is the goal on purpose.`;

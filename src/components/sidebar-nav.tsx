@@ -49,7 +49,16 @@ const NAV_ITEMS = process.env.NEXT_PUBLIC_SHOW_LEGACY_NAV === 'true' ? STARK_ITE
 
 const COLLAPSED_KEY = 'sidebar_collapsed'
 
-export default function Sidebar() {
+const CHECKOUT_ITEMS = [
+  {
+    group: 'STARK 2.0',
+    items: [
+      { label: 'Shiprocket Checkout · Google Ads', href: '/google-gap?b=checkout', icon: '◉' },
+    ],
+  },
+]
+
+export default function Sidebar({ checkoutOnly = false }: { checkoutOnly?: boolean }) {
   const pathname = usePathname()
   const [collapsed, setCollapsed] = useState(false)
 
@@ -120,7 +129,7 @@ export default function Sidebar() {
 
       {/* Nav groups */}
       <nav style={{ flex: 1, padding: '0 8px', overflowY: 'auto', overflowX: 'hidden' }}>
-        {NAV_ITEMS.map(group => (
+        {(checkoutOnly ? CHECKOUT_ITEMS : NAV_ITEMS).map(group => (
           <div key={group.group} style={{ marginBottom: 20 }}>
             {!collapsed && (
               <div style={{ fontSize: 10, fontWeight: 600, color: '#9CA3AF', textTransform: 'uppercase', letterSpacing: '.08em', padding: '0 8px', marginBottom: 4 }}>
@@ -178,10 +187,10 @@ export default function Sidebar() {
       {/* Bottom status */}
       {!collapsed ? (
         <div style={{ padding: '12px 16px', borderTop: '1px solid #F3F4F6', fontSize: 11, color: '#9CA3AF' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3 }}>
+          {!checkoutOnly && <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3 }}>
             <div style={{ width: 6, height: 6, borderRadius: '50%', background: '#10B981', flexShrink: 0 }} />
             <span>Meta · Live data</span>
-          </div>
+          </div>}
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <div style={{ width: 6, height: 6, borderRadius: '50%', background: '#F59E0B', flexShrink: 0 }} />
             <span>Google Ads · daily script</span>

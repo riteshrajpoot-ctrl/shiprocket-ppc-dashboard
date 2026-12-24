@@ -27,15 +27,17 @@ function deviceId(): string {
   return id;
 }
 
-function currentBiz(): 'lm' | 'quick' {
+type Biz = 'lm' | 'quick' | 'checkout';
+const isBiz = (v: any): v is Biz => v === 'lm' || v === 'quick' || v === 'checkout';
+function currentBiz(): Biz {
   const sp = new URLSearchParams(window.location.search);
   const q = sp.get('b');
-  if (q === 'lm' || q === 'quick') return q;
+  if (isBiz(q)) return q;
   // On /checkin the page being opened is in ?next=…, so read its b= (else LM visits were logged as Quick).
   const next = sp.get('next');
-  if (next) { try { const nb = new URL(next, window.location.origin).searchParams.get('b'); if (nb === 'lm' || nb === 'quick') return nb; } catch { /* ignore */ } }
-  const m = document.cookie.match(/(?:^|;\s*)stark_business=(lm|quick)/);
-  return m ? (m[1] as 'lm' | 'quick') : 'quick';
+  if (next) { try { const nb = new URL(next, window.location.origin).searchParams.get('b'); if (isBiz(nb)) return nb; } catch { /* ignore */ } }
+  const m = document.cookie.match(/(?:^|;\s*)stark_business=(lm|quick|checkout)/);
+  return m ? (m[1] as Biz) : 'quick';
 }
 const nextPage = () => {
   const n = new URLSearchParams(window.location.search).get('next') || '/dashboard';
@@ -54,7 +56,7 @@ export default function DailyCheckin() {
     window.location.href = '/login';
   };
 
-  const act = useCallback((status: string, b: 'lm' | 'quick') => {
+  const act = useCallback((status: string, b: Biz) => {
     if (status === 'approved' || status === 'open') {
       store.set(`${DONE}${b}`, today());
       setWait('');

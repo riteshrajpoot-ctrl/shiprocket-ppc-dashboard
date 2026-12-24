@@ -148,3 +148,16 @@ export function lmAlerts(tabs: Tabs, a: LmAnalysis, landing: LandingAnalysis | n
     return big ? { ...x, big: true, detail: fam.indexOf('url-') === 0 ? `${x.detail} This page carries ${Math.round(100 * (pageCost[page] || 0) / allPageCost)}% of all landing-page spend.` : x.detail } : x;
   });
 }
+
+// Days when the Google Ads sign-up count itself broke (web sign-ups under 40% of the 7 days before while spend stayed
+// at least 60% of usual), e.g. the GTM break 16–18 Dec 2026. STARK shows a notice so sign-up numbers, cost per sign-up
+// and before/after comparisons covering those days are read with care. FTR (BigQuery) is not affected.
+export function signupGapDays(tabs: Tabs, signupAction: string, webCampaigns: string[]): string[] {
+  const t = (k: string) => (Array.isArray(tabs[k]) ? tabs[k] : []);
+  const web: Record<string, boolean> = {}; webCampaigns.forEach((c) => { web[c] = true; });
+  const su: Record<string, number> = {}, sp: Record<string, number> = {};
+  t('conversions_daily').forEach((r) => { if (low(r.conversion_action) === low(signupAction) && web[s(r.campaign)]) { const d = dateOf(r.date); su[d] = (su[d] || 0) + n(r.conversions); } });
+  t('campaigns_daily').forEach((r) => { if (web[s(r.campaign)]) { const d = dateOf(r.date); sp[d] = (sp[d] || 0) + n(r.cost); } });
+  const med = (m: Record<string, number>, d: string) => { const p: number[] = []; for (let k = 1; k <= 7; k++) p.push(m[addDays(d, -k)] || 0); p.sort((x, y) => x - y); return p[3]; };
+  return Object.keys(sp).sort().filter((d) => { const ms = med(su, d), mp = med(sp, d); return ms >= 20 && mp > 0 && (su[d] || 0) < 0.4 * ms && (sp[d] || 0) >= 0.6 * mp; });
+}

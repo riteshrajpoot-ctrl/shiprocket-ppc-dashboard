@@ -178,6 +178,7 @@ async function buildReport(key: BusinessKey): Promise<FatigueReport> {
 const cached: Record<BusinessKey, () => Promise<FatigueReport>> = {
   lm: unstable_cache(() => buildReport('lm'), ['creative-fatigue-v4-lm'], { revalidate: 3 * 60 * 60, tags: ['creative-fatigue'] }),
   quick: unstable_cache(() => buildReport('quick'), ['creative-fatigue-v4-quick'], { revalidate: 3 * 60 * 60, tags: ['creative-fatigue'] }),
+  checkout: unstable_cache(() => buildReport('checkout'), ['creative-fatigue-v4-checkout'], { revalidate: 3 * 60 * 60, tags: ['creative-fatigue'] }),
 };
 export const getFatigueReport = (key: BusinessKey) => cached[key]();
 

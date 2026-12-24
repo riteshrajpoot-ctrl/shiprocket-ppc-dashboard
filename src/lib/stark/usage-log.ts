@@ -1,3 +1,4 @@
+import { parsePanels } from '../auth-token';
 // Daily check-ins: who opened STARK, for which business, and when. One row each time someone presses OK
 // on the morning pop-up (once per person, per business, per day). A Google Apps Script copies new rows to the
 // team's log sheet every few minutes (GET /api/stark/checkin?after=<id> with the x-stark-key header).
@@ -86,20 +87,29 @@ const devKey = (name: string, device: string) => `${name.toLowerCase()}|${device
 
 async function ensureDev(sql: any) {
   await sql`CREATE TABLE IF NOT EXISTS stark_device_ok (key text PRIMARY KEY, status text NOT NULL, at timestamptz NOT NULL DEFAULT now())`;
+  await sql`ALTER TABLE stark_device_ok ADD COLUMN IF NOT EXISTS panels text`;
 }
 
 export async function deviceStatus(name: string, device: string): Promise<DeviceStatus> {
+  return (await deviceAccess(name, device)).status;
+}
+
+// Status plus the panels this email + computer may open. A Yes with no panel picked = waiting ("pick a panel").
+// Rows saved before panels existed (panels NULL) keep LM + Quick, which is what they could open then.
+export async function deviceAccess(name: string, device: string): Promise<{ status: DeviceStatus; panels: string[] }> {
   const sql = db();
   await ensureDev(sql);
   // 23 Dec (Ritesh): nobody gets in until the admin picks Yes in the Devices tab, not even before the first Yes.
-  const rows = (await sql`SELECT status, at FROM stark_device_ok WHERE key = ${devKey(name, device)}`) as any[];
-  if (!rows.length) return 'pending';
-  if (rows[0].status !== 'yes') return 'rejected';
-  return Date.now() - new Date(rows[0].at).getTime() <= APPROVAL_DAYS * 86400e3 ? 'approved' : 'pending';
+  const rows = (await sql`SELECT status, at, panels FROM stark_device_ok WHERE key = ${devKey(name, device)}`) as any[];
+  if (!rows.length) return { status: 'pending', panels: [] };
+  if (rows[0].status !== 'yes') return { status: 'rejected', panels: [] };
+  if (Date.now() - new Date(rows[0].at).getTime() > APPROVAL_DAYS * 86400e3) return { status: 'pending', panels: [] };
+  const panels = rows[0].panels === null || rows[0].panels === undefined ? ['lm', 'quick'] : parsePanels(rows[0].panels);
+  return panels.length ? { status: 'approved', panels } : { status: 'pending', panels: [] };
 }
 
 // From the sheet script: [{ key: "ritesh@shiprocket.com|ab12…", decision: "Yes" | "No", at: "2026-12-18T10:00:00Z" }]. Blank answers are skipped.
-export async function setDeviceDecisions(list: { key: string; decision: string; at?: string }[]): Promise<number> {
+export async function setDeviceDecisions(list: { key: string; decision: string; at?: string; panels?: string }[]): Promise<number> {
   const sql = db();
   await ensureDev(sql);
   let n = 0;
@@ -110,7 +120,9 @@ export async function setDeviceDecisions(list: { key: string; decision: string; 
     // When the admin typed it (sheet's "Approved on"); never later than now, so a typo can't stretch the 30 days.
     const t = Date.parse(String(x.at || ''));
     const at = new Date(isNaN(t) ? Date.now() : Math.min(t, Date.now())).toISOString();
-    await sql`INSERT INTO stark_device_ok (key, status, at) VALUES (${key}, ${d}, ${at}) ON CONFLICT (key) DO UPDATE SET status = ${d}, at = ${at}`;
+    // panels: sent by sheet script v4.3+ ("" = none picked yet). Older scripts send nothing: keep what is stored.
+    if (x.panels === undefined) await sql`INSERT INTO stark_device_ok (key, status, at) VALUES (${key}, ${d}, ${at}) ON CONFLICT (key) DO UPDATE SET status = ${d}, at = ${at}`;
+    else { const pn = parsePanels(String(x.panels)).join(','); await sql`INSERT INTO stark_device_ok (key, status, at, panels) VALUES (${key}, ${d}, ${at}, ${pn}) ON CONFLICT (key) DO UPDATE SET status = ${d}, at = ${at}, panels = ${pn}`; }
     n++;
   }
   return n;

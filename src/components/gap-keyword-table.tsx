@@ -18,7 +18,7 @@ const STATUS: Record<string, { label: string; cls: string }> = {
   applied: { label: 'Added in Google Ads', cls: 'bg-emerald-100 text-emerald-800' },
 };
 
-export default function GapKeywordTable({ gaps, proposed }: { gaps: LmGaps; proposed: Record<string, 'sent' | 'sheet' | 'applied'> }) {
+export default function GapKeywordTable({ gaps, proposed, business = 'lm' }: { gaps: LmGaps; proposed: Record<string, 'sent' | 'sheet' | 'applied'>; business?: string }) {
   const router = useRouter();
   const [picked, setPicked] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
@@ -38,7 +38,7 @@ export default function GapKeywordTable({ gaps, proposed }: { gaps: LmGaps; prop
     setBusy(true); setErr(''); setMsg('');
     try {
       const res = await fetch('/api/stark/keywords', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
-        b: 'lm', by,
+        b: business, by,
         keywords: chosen.map(({ r, k }) => ({
           campaign: r.campaign, adGroup: r.adGroup, keyword: k.keyword, estCpf: k.estCpf,
           reason: k.source === 'term' ? `Search term: ${num(k.termSignups || 0)} sign-ups in ${gaps.termDays} days via “${k.matchedVia}”` : `Keyword Planner: ${num(k.avg)}/mo, est. ${inr(k.estCpf)} per FTR`,
@@ -90,7 +90,7 @@ export default function GapKeywordTable({ gaps, proposed }: { gaps: LmGaps; prop
                             {st ? null : <input id={id} type="checkbox" className="h-5 w-5 cursor-pointer accent-emerald-600" checked={!!picked[key]} onChange={() => toggle(key)} aria-label={`Pick ${k.keyword}`} />}
                             <label htmlFor={st ? undefined : id} className={`rounded-lg px-2 py-1 font-semibold ${picked[key] ? 'bg-emerald-100 text-emerald-900' : 'bg-indigo-50 text-indigo-900'} ${st ? '' : 'cursor-pointer'}`}>{k.keyword}</label>
                             <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${k.source === 'term' ? 'bg-emerald-100 text-emerald-800' : 'bg-sky-100 text-sky-900'}`}>{k.source === 'term' ? 'YOUR SEARCH TERM' : 'KEYWORD PLANNER'}</span>
-                            {st ? <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${STATUS[st].cls}`}>{STATUS[st].label}</span> : <NotApplicable business="lm" kind="keyword" itemKey={k.keyword} label={k.keyword} small />}
+                            {st ? <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${STATUS[st].cls}`}>{STATUS[st].label}</span> : <NotApplicable business={business as any} kind="keyword" itemKey={k.keyword} label={k.keyword} small />}
                           </div>
                           <p className="mt-0.5 text-xs tabular-nums text-indigo-700">
                             {k.source === 'term' ? <>{num(k.termSignups || 0)} sign-ups in {gaps.termDays} days ({inr(k.termCost || 0)}) via “{k.matchedVia}”</>

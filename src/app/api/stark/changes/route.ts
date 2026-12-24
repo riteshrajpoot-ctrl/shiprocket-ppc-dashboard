@@ -20,15 +20,15 @@ export async function POST(req: Request) {
   const by = String(body?.by || '').trim().slice(0, 60);
   if (!by) return NextResponse.json({ error: 'Please add your name' }, { status: 400 });
   try {
-    if (body?.action === 'undo') return NextResponse.json(await undoChange(Number(body.id), by));
-    if (body?.action === 'cancel') { await cancelChange(Number(body.id)); return NextResponse.json({ ok: true }); }
+    if (body?.action === 'undo') return NextResponse.json(await undoChange(Number(body.id), by, businessByKey(body?.b).key));
+    if (body?.action === 'cancel') { await cancelChange(Number(body.id), businessByKey(body?.b).key); return NextResponse.json({ ok: true }); }
     const b = businessByKey(body?.b).key;
     const list = Array.isArray(body?.changes) ? body.changes.slice(0, 100) : [];
     if (!list.length) return NextResponse.json({ error: 'No changes to apply' }, { status: 400 });
     // LM: save each old line's last-30-day results now, so its CTR and sign-up rate can be compared with the new line later.
-    if (b === 'lm') {
+    if (b === 'lm' || b === 'checkout') {
       try {
-        const snap = await getGoogleSnapshot('lm');
+        const snap = await getGoogleSnapshot(b);
         if (snap) {
           const rated = rateLmAssets(snap.tabs);
           (list as ChangeInput[]).forEach((c) => {
