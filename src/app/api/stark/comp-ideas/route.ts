@@ -41,7 +41,7 @@ export async function POST(req: Request) {
     } catch {}
     const snap = await getGoogleSnapshot(b);
     if (snap) {
-      const a = analyzeLm(snap.tabs, LM_SIGNUP_ACTION);
+      const a = analyzeLm(snap.tabs, snap.signupAction || LM_SIGNUP_ACTION);
       ctx.auctions = a.competitors.auctions.slice(0, 10).map((r: any) => ({ domain: str(r.display_url_domain), impressionShare: str(r.impression_share), overlap: str(r.overlap_rate), aboveUs: str(r.position_above_rate), weOutrank: str(r.outranking_share) }));
       // What STARK already says about each rival's searches (judged on FTR), so ideas don't contradict it.
       const says: Record<string, string[]> = {};

@@ -25,7 +25,7 @@ export async function loadLmImpact(bk: BusinessKey = 'lm'): Promise<{ impact: Lm
     if (!snap) return { impact: null, note: 'No Google data yet.' };
     const info = (snap.tabs.run_info || []).find((r) => String(r.key) === 'signup_action');
     const [negs, copy] = await Promise.all([listNegatives(bk, 1000), listChanges(bk, 500)]);
-    return { impact: computeLmImpact(snap.tabs, negs, copy, info ? String(info.value) : LM_SIGNUP_ACTION), note: '' };
+    return { impact: computeLmImpact(snap.tabs, negs, copy, snap.signupAction || (info ? String(info.value) : LM_SIGNUP_ACTION)), note: '' };
   } catch (e) {
     return { impact: null, note: (e as Error).message };
   }

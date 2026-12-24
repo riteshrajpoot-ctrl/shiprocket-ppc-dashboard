@@ -145,7 +145,8 @@ const loadLm = (bk: BusinessKey) => unstable_cache(async () => {
   const snap = await getGoogleSnapshot(bk);
   if (!snap) return null;
   const info = (snap.tabs.run_info || []).find((r) => String(r.key) === 'signup_action');
-  const signupAction = info ? String(info.value) : LM_SIGNUP_ACTION;
+  // 24 Dec: the action sent with the export comes first (run_info in the payload is the previous run's, empty on a first run).
+  const signupAction = snap.signupAction || (info ? String(info.value) : LM_SIGNUP_ACTION);
   let labels: Record<string, TermIntent> = {};
   let labelNote = '';
   try { labels = await getIntents(bk); } catch (e) { labelNote = (e as Error).message; }
@@ -192,7 +193,7 @@ const loadLm = (bk: BusinessKey) => unstable_cache(async () => {
   const utm = { campaigns: a.campaigns.map((c) => c.name), pages: utmPages, log };
   a.counts.tracking += alerts.filter((x) => x.section === 'tracking').length;
   return { receivedAt: snap.receivedAt, generatedAt: snap.generatedAt, signupAction, gapDays, labelStatus, a, landing, alerts, opps, gaps, opps2, utm, charts, compSearch, assets };
-}, ['lm-google-analysis-v13-gaps', bk], { revalidate: 3600, tags: ['google-gap'] })();
+}, ['lm-google-analysis-v14', bk], { revalidate: 3600, tags: ['google-gap'] })();
 
 const addDaysIso = (d: string, k: number) => { const t = new Date(d + 'T00:00:00Z'); t.setUTCDate(t.getUTCDate() + k); return t.toISOString().slice(0, 10); };
 

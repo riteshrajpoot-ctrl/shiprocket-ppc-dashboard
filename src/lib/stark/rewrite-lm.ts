@@ -41,7 +41,7 @@ Rules:
 Reply with JSON only, no other text:
 {"findings": "one or two plain sentences on why these lines are Low", "rewrites": [{"asset_id": "...", "options": [{"text": "...", "why": "short reason", "offer_ids": [1]}]}]}`;
 
-export async function generateLmRewrites(tabs: Tabs, campaign: string, adGroup: string, offers: Offer[]): Promise<RewriteResult> {
+export async function generateLmRewrites(tabs: Tabs, campaign: string, adGroup: string, offers: Offer[], signupAction: string = LM_SIGNUP_ACTION): Promise<RewriteResult> {
   const all = rateLmAssets(tabs);
   const inGroup = all.filter((a) => a.campaign === campaign && a.adGroup === adGroup);
   const low = inGroup.filter((a) => a.rating === 'Low').sort((a, b) => b.impressions - a.impressions).slice(0, 15);
@@ -53,7 +53,7 @@ export async function generateLmRewrites(tabs: Tabs, campaign: string, adGroup: 
     .sort((a, b) => (Number(b.cost) || 0) - (Number(a.cost) || 0)).slice(0, 12).map((k) => String(k.keyword));
 
   const input = {
-    campaign, ad_group: adGroup, goal: `sign-ups (${LM_SIGNUP_ACTION})`,
+    campaign, ad_group: adGroup, goal: `sign-ups (${signupAction})`,
     keywords,
     approved_offers: offers.map((o) => ({ id: o.id, claim: o.claim, conditions: o.conditions })),
     strong_in_this_ad_group: strong.map((a) => ({ field: fieldOf(a.field), text: a.text, rating: a.rating, vs_ad_group: a.ratio === null ? null : Math.round(a.ratio * 100) + '%' })),

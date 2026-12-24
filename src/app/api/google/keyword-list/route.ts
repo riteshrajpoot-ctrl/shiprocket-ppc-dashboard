@@ -25,7 +25,7 @@ export async function GET(req: Request) {
   (snap.tabs.keywords_30d || []).forEach((r: any) => add(r.keyword, Number(r.cost) || 0));
   // Gap searches and competitor names from the latest analysis.
   try {
-    const a = analyzeLm(snap.tabs, LM_SIGNUP_ACTION);
+    const a = analyzeLm(snap.tabs, snap.signupAction || LM_SIGNUP_ACTION);
     a.terms.potential.forEach((t) => add(t.term, t.cost + 1));
     a.competitors.searches.forEach((c) => { add(c.name, c.cost + 1); add(c.name + ' courier', 1); });
   } catch {}

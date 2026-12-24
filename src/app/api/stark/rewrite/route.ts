@@ -21,7 +21,7 @@ export async function POST(req: Request) {
     const offers = usableOffers(await listOffers(b));
     if (!offers.length) return NextResponse.json({ error: 'Add your approved offers first, so Claude knows which prices and claims it may use.' }, { status: 400 });
     // LM: Search ads, rated by STARK. Quick: App ads, rated by Google.
-    const result = (b === 'lm' || b === 'checkout') ? await generateLmRewrites(snap.tabs, campaign, adGroup, offers) : await generateRewrites(snap.tabs, campaign, adGroup, offers);
+    const result = (b === 'lm' || b === 'checkout') ? await generateLmRewrites(snap.tabs, campaign, adGroup, offers, snap.signupAction) : await generateRewrites(snap.tabs, campaign, adGroup, offers);
     await saveRewrite(b, result);
     return NextResponse.json(result);
   } catch (e) {

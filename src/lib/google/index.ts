@@ -8,6 +8,7 @@ export type GoogleSnapshot = {
   receivedAt: string;
   generatedAt: string;
   tabs: Record<string, Record<string, string | number>[]>;
+  signupAction?: string;   // the script's SIGNUP_ACTION (sent with every export)
 };
 
 export function toObjects(rows: any[][]): Record<string, string | number>[] {
@@ -28,12 +29,12 @@ async function load(b: BusinessKey): Promise<GoogleSnapshot | null> {
   const p = rows[0].payload || {};
   const tabs: GoogleSnapshot['tabs'] = {};
   Object.keys(p.tabs || {}).forEach((t) => { tabs[t] = toObjects(p.tabs[t]); });
-  return { business: b, receivedAt: new Date(rows[0].received_at).toISOString(), generatedAt: String(rows[0].generated_at || ''), tabs };
+  return { business: b, receivedAt: new Date(rows[0].received_at).toISOString(), generatedAt: String(rows[0].generated_at || ''), tabs, signupAction: p.signup_action ? String(p.signup_action) : undefined };
 }
 
 const cached: Record<BusinessKey, () => Promise<GoogleSnapshot | null>> = {
-  lm: unstable_cache(() => load('lm'), ['google-gap-v1-lm'], { revalidate: 3600, tags: ['google-gap'] }),
-  quick: unstable_cache(() => load('quick'), ['google-gap-v1-quick'], { revalidate: 3600, tags: ['google-gap'] }),
-  checkout: unstable_cache(() => load('checkout'), ['google-gap-v1-checkout'], { revalidate: 3600, tags: ['google-gap'] }),
+  lm: unstable_cache(() => load('lm'), ['google-gap-v2-lm'], { revalidate: 3600, tags: ['google-gap'] }),
+  quick: unstable_cache(() => load('quick'), ['google-gap-v2-quick'], { revalidate: 3600, tags: ['google-gap'] }),
+  checkout: unstable_cache(() => load('checkout'), ['google-gap-v2-checkout'], { revalidate: 3600, tags: ['google-gap'] }),
 };
 export const getGoogleSnapshot = (b: BusinessKey) => cached[b]();
